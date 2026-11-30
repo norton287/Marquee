@@ -55,6 +55,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final _subs = <StreamSubscription<dynamic>>[];
   final _rootFocus = FocusNode(debugLabel: 'player');
   final _playFocus = FocusNode(debugLabel: 'play-pause');
+  // The Up next card's buttons: explicit routes to and from them, since the
+  // geometric search lost the remote near them (TV, 2026-11-30).
+  final _nextPlayFocus = FocusNode(debugLabel: 'up next: play now');
+  final _nextDismissFocus = FocusNode(debugLabel: 'up next: dismiss');
+
+  bool get _focusInCard {
+    final f = FocusManager.instance.primaryFocus;
+    return f == _nextPlayFocus || f == _nextDismissFocus;
+  }
   final _position = ValueNotifier(Duration.zero);
   final _buffer = ValueNotifier(Duration.zero);
 
@@ -470,6 +479,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       // Seeking back out of the ending withdraws the offer and its countdown.
       if (p < trigger - const Duration(seconds: 1)) {
         _countdownTimer?.cancel();
+        _focusOffCard();
         setState(() => _upNext = false);
       } else if (_upNextToEnd && ref.read(settingsProvider).autoPlayNext) {
         final left = timing.secondsLeft(total, p);
@@ -529,8 +539,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     });
   }
 
+  /// The card is about to go: a focused button would leave the remote on
+  /// nothing.
+  void _focusOffCard() {
+    if (!_focusInCard) return;
+    _controls ? _playFocus.requestFocus() : _rootFocus.requestFocus();
+  }
+
   void _dismissUpNext() {
     _countdownTimer?.cancel();
+    _focusOffCard();
     setState(() {
       _upNext = false;
       _upNextDismissed = true;
@@ -561,6 +579,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final next = _next;
     if (next == null) return;
     _countdownTimer?.cancel();
+    _focusOffCard();
     // Close out the episode that just ended so it is marked watched.
     final source = _source;
     final finished = _item;
@@ -664,7 +683,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _hideControls() {
     if (!mounted || !_controls || _panelOpen) return;
     setState(() => _controls = false);
-    _rootFocus.requestFocus();
+    // A focused Up next button keeps the remote (it stays on screen).
+    if (!_focusInCard) _rootFocus.requestFocus();
   }
 
   /// Shows just the scrubber for a moment (seeking with the controls hidden).
@@ -741,10 +761,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
 
     if (_controls) {
-      // Let focus traversal and the focused button have the key.
       _armHide();
+      // Up from the scrubber: the geometric search left the remote on
+      // nothing visible (TV, 2026-11-30). Go to the Up next card when it's
+      // there, else the play button.
+      if (key == LogicalKeyboardKey.arrowUp &&
+          FocusManager.instance.primaryFocus?.context
+                  ?.findAncestorWidgetOfExactType<SeekBar>() !=
+              null) {
+        (_upNext && _next != null ? _nextPlayFocus : _playFocus)
+            .requestFocus();
+        return KeyEventResult.handled;
+      }
+      // Let focus traversal and the focused button have the key.
       return KeyEventResult.ignored;
     }
+    final select = key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.gameButtonA;
+    // A focused Up next button (kept when the controls hid) takes OK itself:
+    // Dismiss must dismiss.
+    if (select && _focusInCard) return KeyEventResult.ignored;
     if (key == LogicalKeyboardKey.arrowLeft) {
       _skipBack();
       _peekBar();
@@ -884,6 +922,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _buffer.dispose();
     _rootFocus.dispose();
     _playFocus.dispose();
+    _nextPlayFocus.dispose();
+    _nextDismissFocus.dispose();
     super.dispose();
   }
 
@@ -1073,6 +1113,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ? _UpNextCard(
                 next: next,
                 countdown: _countdown,
+                playFocus: _nextPlayFocus,
+                dismissFocus: _nextDismissFocus,
                 onPlay: _playNext,
                 onDismiss: _dismissUpNext,
               )
@@ -1556,9 +1598,13 @@ class _UpNextCard extends StatelessWidget {
     required this.countdown,
     required this.onPlay,
     required this.onDismiss,
+    required this.playFocus,
+    required this.dismissFocus,
   });
   final MediaItem next;
   final int countdown;
+  final FocusNode playFocus;
+  final FocusNode dismissFocus;
   final VoidCallback onPlay;
   final VoidCallback onDismiss;
 
@@ -1626,12 +1672,16 @@ class _UpNextCard extends StatelessWidget {
             children: [
               Expanded(
                 child: FilledButton(
+                  focusNode: playFocus,
                   onPressed: onPlay,
                   child: const Text('Play now'),
                 ),
               ),
               const SizedBox(width: 8),
-              OutlinedButton(onPressed: onDismiss, child: const Text('Dismiss')),
+              OutlinedButton(
+                  focusNode: dismissFocus,
+                  onPressed: onDismiss,
+                  child: const Text('Dismiss')),
             ],
           ),
         ],

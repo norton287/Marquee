@@ -28,7 +28,9 @@ import 'package:marquee/core/providers.dart';
 import 'package:marquee/core/storage.dart';
 import 'package:marquee/core/voice_search.dart';
 import 'package:marquee/ui/add_server_screen.dart';
+import 'package:marquee/ui/home_screen.dart';
 import 'package:marquee/ui/libraries_screen.dart';
+import 'package:marquee/ui/library_screen.dart';
 import 'package:marquee/ui/manage.dart';
 import 'package:marquee/ui/music.dart';
 import 'package:marquee/ui/phone_input.dart';
@@ -1150,6 +1152,98 @@ void main() {
         isNotNull);
   });
 
+  // The user on the TV, 2026-11-30: Back at a tab's first page left the app.
+  // TV: Back steps out — page → that tab's rail item → Home → "press Back
+  // again to exit" (user's pick). Deeper pages still go back a page.
+  testWidgets('TV Back: page, rail, Home, then press again to exit',
+      (tester) async {
+    final exits = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform, (call) async {
+      if (call.method == 'SystemNavigator.pop') exits.add(call.method);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    await _pump(tester, const Size(1920, 1080), tv: true);
+    FocusNode? focus() => FocusManager.instance.primaryFocus;
+    bool inNav() => focus()?.debugLabel?.startsWith('nav ') ?? false;
+    Future<void> back() async {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+
+    // Into the Libraries tab, onto a card.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 12 && !inNav(); i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(focus()?.context?.findAncestorWidgetOfExactType<LibrariesScreen>(),
+        isNotNull);
+
+    // A deeper page still goes back a page.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byType(LibraryScreen), findsOneWidget);
+    await back();
+    expect(find.byType(LibraryScreen), findsNothing);
+    expect(find.byType(LibrariesScreen), findsOneWidget);
+
+    // The tab's first page: Back goes to its rail item, and Right returns.
+    final card = focus();
+    expect(inNav(), isFalse);
+    await back();
+    expect(focus()?.debugLabel, 'nav Libraries');
+    expect(find.byType(LibrariesScreen), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(focus(), same(card));
+
+    // In the rail on another tab: Back goes Home.
+    await back();
+    expect(focus()?.debugLabel, 'nav Libraries');
+    await back();
+    expect(focus()?.debugLabel, 'nav Home');
+    expect(find.byType(HomeScreen), findsOneWidget);
+
+    // On Home: Back asks first; a late second press asks again; a quick
+    // one leaves.
+    await back();
+    expect(find.text('Press Back again to exit'), findsOneWidget);
+    expect(exits, isEmpty);
+    await tester.pump(const Duration(seconds: 3));
+    await back();
+    expect(exits, isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(exits, ['SystemNavigator.pop']);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('phone Back at a tab\'s first page still leaves the app',
+      (tester) async {
+    final exits = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform, (call) async {
+      if (call.method == 'SystemNavigator.pop') exits.add(call.method);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    await _pump(tester, const Size(390, 844));
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(exits, ['SystemNavigator.pop']);
+  });
+
   testWidgets('drop-down menus take focus for the remote and give it back',
       (tester) async {
     await _pump(tester, const Size(1920, 1080), tv: true);
@@ -1173,6 +1267,13 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(focused(), 'menu item 1');
+
+    // Back closes the open menu first (review, 2026-11-30: TV Back at a
+    // tab's first page went to the rail and left the menu open).
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(MenuItemButton), findsNothing);
+    expect(focused(), 'menu button');
   });
 
   testWidgets('option panels focus their current row and scroll to it',

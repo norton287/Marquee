@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -54,8 +57,13 @@ class _AppShellState extends State<AppShell> {
   /// player, so pressing up goes back to it.
   FocusNode? _beforeMini;
 
+  /// Open for 2 s after Back on the rail at Home asked "press again to
+  /// exit" (TV).
+  Timer? _exitWindow;
+
   @override
   void dispose() {
+    _exitWindow?.cancel();
     _navArea.dispose();
     _miniArea.dispose();
     for (final n in _navItems) {
@@ -191,19 +199,7 @@ class _AppShellState extends State<AppShell> {
       return;
     }
     if (node.focusInDirection(dir)) return;
-    // Only step out at the page's own edge: an open menu (MenuAnchor draws in
-    // an overlay but sits under the page) has its own scope that stops at its
-    // ends, and leaving it would strand the menu open behind the focus.
-    // The page's route scope is the one with no other scope between it and
-    // its Navigator.
-    final ctx = node.context;
-    final nav = ctx == null ? null : Navigator.maybeOf(ctx)?.focusNode;
-    final scope = node.nearestScope;
-    if (nav == null || scope == null) return;
-    final atPageEdge = scope.ancestors
-        .takeWhile((a) => a != nav)
-        .every((a) => a is! FocusScopeNode);
-    if (!atPageEdge) return;
+    if (!_inPageScope(node)) return;
     if (dir == TraversalDirection.down) {
       // Nothing further down in the page: the mini player is below it,
       // outside the page's focus scope, so step into it ourselves.
@@ -218,6 +214,64 @@ class _AppShellState extends State<AppShell> {
       _lastInTab[shell.currentIndex] = node;
       _navItems[shell.currentIndex].requestFocus();
     }
+  }
+
+  /// Whether [node] sits in its page's own route scope. Only step out of a
+  /// page from there: an open menu (MenuAnchor draws in an overlay but sits
+  /// under the page) has its own scope that stops at its ends, and leaving it
+  /// would strand the menu open behind the focus. The page's route scope is
+  /// the one with no other scope between it and its Navigator.
+  bool _inPageScope(FocusNode node) {
+    final ctx = node.context;
+    final nav = ctx == null ? null : Navigator.maybeOf(ctx)?.focusNode;
+    final scope = node.nearestScope;
+    if (nav == null || scope == null) return false;
+    return scope.ancestors
+        .takeWhile((a) => a != nav)
+        .every((a) => a is! FocusScopeNode);
+  }
+
+  /// TV Back once a tab is at its first page (the user, 2026-11-30: Back
+  /// there left the app). Steps out instead: the page → that tab's rail item
+  /// (Right comes back) → Home → "Press Back again to exit"; a second Back
+  /// within 2 s leaves (user's pick). Deeper pages never get here: go_router
+  /// pops the tab's own navigator first.
+  void _onBack() {
+    final node = FocusManager.instance.primaryFocus;
+    final i = shell.currentIndex;
+    // An open menu (no route of its own) closes first, as with Escape
+    // (review, 2026-11-30: Back moved to the rail and left it open).
+    final ctx = node?.context;
+    if (node != null &&
+        ctx != null &&
+        !_inNav(node) &&
+        !_inMini(node) &&
+        !_inPageScope(node)) {
+      Actions.maybeInvoke(ctx, const DismissIntent());
+      return;
+    }
+    if (node == null || !_inNav(node)) {
+      if (node != null) _lastInTab[i] = node;
+      _navItems[i].requestFocus();
+      return;
+    }
+    if (i != 0) {
+      _go(0);
+      _navItems[0].requestFocus();
+      return;
+    }
+    if (_exitWindow?.isActive ?? false) {
+      _exitWindow!.cancel();
+      SystemNavigator.pop();
+      return;
+    }
+    _exitWindow = Timer(const Duration(seconds: 2), () {});
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(
+        content: Text('Press Back again to exit'),
+        duration: Duration(seconds: 2),
+      ));
   }
 
   @override
@@ -250,7 +304,14 @@ class _AppShellState extends State<AppShell> {
       );
     }
     final expanded = l.width >= 1360 && !l.tv;
-    return Scaffold(
+    return PopScope(
+      // TV: Back at a tab's first page steps out ([_onBack]); elsewhere the
+      // system's Back (leave the app) as before.
+      canPop: !l.tv,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onBack();
+      },
+      child: Scaffold(
       body: SafeArea(
         child: Actions(
           actions: {
@@ -275,6 +336,7 @@ class _AppShellState extends State<AppShell> {
           ),
         ),
       ),
+    ),
     );
   }
 }
