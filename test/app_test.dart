@@ -24,6 +24,7 @@ import 'package:marquee/core/music_engine.dart';
 import 'package:marquee/core/network.dart';
 import 'package:marquee/core/phone_input.dart';
 import 'package:marquee/core/plex.dart';
+import 'package:marquee/core/pro.dart';
 import 'package:marquee/core/providers.dart';
 import 'package:marquee/core/storage.dart';
 import 'package:marquee/core/voice_search.dart';
@@ -2015,6 +2016,132 @@ void main() {
       // With credits the countdown is a timer of its own: never applies.
       final credits = UpNextTiming.of(total, const Duration(minutes: 3, seconds: 20));
       expect(credits.stalledAtEnd(total, nearEnd, const Duration(seconds: 9)), isFalse);
+    });
+  });
+
+  // Marquee Pro (RevenueCat), 2026-11-30: one entitlement, marquee_pro, sold
+  // as Lifetime / Yearly / Monthly. Nothing is gated yet.
+  group('Marquee Pro', () {
+    test('which RevenueCat key a build uses', () {
+      // Windows, Linux (and iOS/macOS until set up): no purchases.
+      expect(revenueCatKey(android: false, debug: true), isNull);
+      // Debug Android builds use the Test Store key.
+      expect(revenueCatKey(android: true, debug: true), revenueCatTestStoreKey);
+      // A release build must never use it (the SDK crashes on purpose): it
+      // uses the Play production key.
+      expect(revenueCatKey(android: true, debug: false), revenueCatGoogleKey);
+      expect(revenueCatGoogleKey, startsWith('goog_'));
+    });
+
+    test('the plan comes from the product id', () {
+      expect(planOf('lifetime'), ProPlan.lifetime);
+      expect(planOf('yearly'), ProPlan.yearly);
+      expect(planOf('monthly'), ProPlan.monthly);
+      // Play subscription ids carry the base plan after a colon.
+      expect(planOf('yearly:annual-base'), ProPlan.yearly);
+      expect(planOf('marquee_monthly'), ProPlan.monthly);
+      expect(planOf('something_else'), ProPlan.other);
+    });
+
+    test('status from the marquee_pro entitlement', () {
+      final none = ProStatus.fromEntitlement(null, managementUrl: null);
+      expect(none.available, isTrue);
+      expect(none.active, isFalse);
+      final yearly = ProStatus.fromEntitlement(
+          (
+            isActive: true,
+            productId: 'yearly',
+            expires: '2027-03-01T10:00:00Z',
+            willRenew: true,
+            billingIssue: null,
+          ),
+          managementUrl: 'https://play.google.com/store/account/subscriptions');
+      expect(yearly.active, isTrue);
+      expect(yearly.plan, ProPlan.yearly);
+      expect(yearly.expires, DateTime.utc(2027, 3, 1, 10));
+      expect(yearly.willRenew, isTrue);
+      final lifetime = ProStatus.fromEntitlement(
+          (
+            isActive: true,
+            productId: 'lifetime',
+            expires: null,
+            willRenew: false,
+            billingIssue: null,
+          ),
+          managementUrl: null);
+      expect(lifetime.plan, ProPlan.lifetime);
+      expect(lifetime.expires, isNull);
+      final lapsed = ProStatus.fromEntitlement(
+          (
+            isActive: false,
+            productId: 'monthly',
+            expires: '2026-01-01T00:00:00Z',
+            willRenew: false,
+            billingIssue: null,
+          ),
+          managementUrl: null);
+      expect(lapsed.active, isFalse);
+    });
+
+    Future<FakeProStore> openSettings(WidgetTester tester, FakeProStore store) async {
+      await _pump(tester, const Size(390, 844),
+          overrides: [proStoreProvider.overrideWithValue(store)]);
+      await tester.tap(find.text('Settings').last);
+      await tester.pumpAndSettle();
+      return store;
+    }
+
+    testWidgets('no Pro section where purchases can\'t work', (tester) async {
+      await openSettings(tester, FakeProStore(available: false));
+      expect(find.text('MARQUEE PRO'), findsNothing); // the heading
+      expect(find.text('Restore purchases'), findsNothing);
+      expect(find.text('Get Marquee Pro'), findsNothing);
+    });
+
+    testWidgets('upgrade through the paywall, then manage', (tester) async {
+      final store = await openSettings(tester, FakeProStore());
+      expect(find.text('MARQUEE PRO'), findsOneWidget); // the heading
+      expect(find.text('Get Marquee Pro'), findsOneWidget);
+      expect(find.text('Manage subscription'), findsNothing);
+      store
+        ..paywallOutcome = ProOutcome.purchased
+        ..afterPaywall = ProStatus(
+            available: true,
+            active: true,
+            plan: ProPlan.yearly,
+            expires: DateTime.utc(2027, 3, 1, 12), // midday: the date shows in local time
+            willRenew: true);
+      await tester.tap(find.text('Get Marquee Pro'));
+      await tester.pumpAndSettle();
+      expect(store.calls, ['paywall']);
+      expect(find.text('Welcome to Marquee Pro'), findsOneWidget);
+      expect(find.text('Get Marquee Pro'), findsNothing);
+      expect(find.textContaining('Yearly · renews Mar 1, 2027'), findsOneWidget);
+      await tester.ensureVisible(find.text('Manage subscription'));
+      await tester.tap(find.text('Manage subscription'));
+      await tester.pumpAndSettle();
+      expect(store.calls, ['paywall', 'manage']);
+    });
+
+    testWidgets('a lifetime unlock has nothing to manage', (tester) async {
+      await openSettings(
+          tester,
+          FakeProStore(
+              status: const ProStatus(
+                  available: true, active: true, plan: ProPlan.lifetime)));
+      expect(find.textContaining('Lifetime'), findsOneWidget);
+      expect(find.text('Manage subscription'), findsNothing);
+      expect(find.text('Restore purchases'), findsOneWidget);
+    });
+
+    testWidgets('restore says when there is nothing to restore', (tester) async {
+      final store = await openSettings(tester, FakeProStore());
+      await tester.ensureVisible(find.text('Restore purchases'));
+      await tester.tap(find.text('Restore purchases'));
+      await tester.pumpAndSettle();
+      expect(store.calls, ['restore']);
+      expect(find.text('No Marquee Pro purchases found for this account'),
+          findsOneWidget);
     });
   });
 
@@ -7375,4 +7502,41 @@ class ShuffleFailsDemo extends DemoBackend {
   @override
   Future<List<MediaItem>> randomTracks(Library library, {int limit = 200}) async =>
       throw const BackendException('Server unreachable');
+}
+
+/// A store that never talks to RevenueCat (its platform channel would hang a
+/// widget test).
+class FakeProStore implements ProStore {
+  FakeProStore({this.available = true, this.status = const ProStatus(available: true)});
+  final bool available;
+  ProStatus status;
+  ProOutcome paywallOutcome = ProOutcome.cancelled;
+  ProStatus? afterPaywall;
+  ProStatus? afterRestore;
+  final calls = <String>[];
+  void Function(ProStatus)? _listener;
+
+  @override
+  Future<bool> start() async => available;
+  @override
+  Future<ProStatus> currentStatus() async => status;
+  @override
+  void onChange(void Function(ProStatus) listener) => _listener = listener;
+  void push(ProStatus s) => _listener?.call(status = s);
+  @override
+  Future<ProOutcome> showPaywall() async {
+    calls.add('paywall');
+    if (afterPaywall != null) push(afterPaywall!);
+    return paywallOutcome;
+  }
+
+  @override
+  Future<ProStatus> restore() async {
+    calls.add('restore');
+    if (afterRestore != null) status = afterRestore!;
+    return status;
+  }
+
+  @override
+  Future<void> manage() async => calls.add('manage');
 }

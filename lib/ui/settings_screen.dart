@@ -8,6 +8,7 @@ import '../core/backend.dart';
 import '../core/car_log.dart';
 import '../core/models.dart';
 import '../core/network.dart';
+import '../core/pro.dart';
 import '../core/providers.dart';
 import '../core/seerr.dart';
 import '../core/storage.dart';
@@ -154,6 +155,7 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                   ),
                 ]),
+                const _ProSection(),
                 const _Heading('Playback'),
                 _Card(children: [
                   _Choice<int?>(
@@ -334,6 +336,121 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
     if (ok == true) await ref.read(serversProvider.notifier).remove(s.id);
+  }
+}
+
+/// Marquee Pro (RevenueCat): buy through the paywall, restore, manage.
+/// Hidden where purchases can't work (desktop, builds without a key).
+class _ProSection extends ConsumerWidget {
+  const _ProSection();
+
+  static const _months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  static String _date(DateTime d) {
+    final l = d.toLocal();
+    return '${_months[l.month - 1]} ${l.day}, ${l.year}';
+  }
+
+  static String _summary(ProStatus s) {
+    final end = s.expires;
+    final plan = switch (s.plan) {
+      ProPlan.lifetime => 'Lifetime',
+      ProPlan.yearly => 'Yearly',
+      ProPlan.monthly => 'Monthly',
+      _ => 'Subscription',
+    };
+    if (s.billingIssue) {
+      return '$plan · payment problem: update it in Google Play';
+    }
+    if (s.plan == ProPlan.lifetime || end == null) return plan;
+    return '$plan · ${s.willRenew ? 'renews' : 'ends'} ${_date(end)}';
+  }
+
+  void _say(BuildContext context, String text) =>
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> _upgrade(BuildContext context, WidgetRef ref) async {
+    final outcome = await ref.read(proProvider.notifier).upgrade();
+    if (!context.mounted) return;
+    switch (outcome) {
+      case ProOutcome.purchased:
+        _say(context, 'Welcome to Marquee Pro');
+      case ProOutcome.restored:
+        _say(context, 'Purchases restored');
+      case ProOutcome.alreadyActive:
+        _say(context, 'Marquee Pro is already active');
+      case ProOutcome.failed:
+        _say(context, 'Couldn\'t open the store. Try again later.');
+      case ProOutcome.cancelled:
+        break;
+    }
+  }
+
+  Future<void> _restore(BuildContext context, WidgetRef ref) async {
+    try {
+      final s = await ref.read(proProvider.notifier).restore();
+      if (!context.mounted) return;
+      _say(context,
+          s.active ? 'Purchases restored' : 'No Marquee Pro purchases found for this account');
+    } on ProException catch (e) {
+      if (context.mounted) _say(context, e.message);
+    }
+  }
+
+  Future<void> _manage(BuildContext context, WidgetRef ref) async {
+    try {
+      await ref.read(proProvider.notifier).manage();
+    } on ProException catch (e) {
+      if (context.mounted) _say(context, e.message);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final pro = ref.watch(proProvider);
+    if (!pro.available) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _Heading('Marquee Pro'),
+        _Card(children: [
+          ListTile(
+            leading: Icon(
+              pro.active ? Icons.workspace_premium_rounded : Icons.star_outline_rounded,
+              color: Palette.accent,
+            ),
+            title: Text(pro.active ? 'Marquee Pro' : 'Get Marquee Pro'),
+            subtitle: Text(pro.active
+                ? _summary(pro)
+                : 'Lifetime, yearly or monthly.'),
+            onTap: pro.active ? null : () => _upgrade(context, ref),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                OutlinedButton(
+                  onPressed: () => _restore(context, ref),
+                  child: const Text('Restore purchases'),
+                ),
+                if (pro.active && pro.plan != ProPlan.lifetime)
+                  OutlinedButton(
+                    onPressed: () => _manage(context, ref),
+                    child: const Text('Manage subscription'),
+                  ),
+              ],
+            ),
+          ),
+        ]),
+      ],
+    );
   }
 }
 

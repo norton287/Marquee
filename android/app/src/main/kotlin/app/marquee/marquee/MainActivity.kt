@@ -2,7 +2,7 @@ package app.marquee.marquee
 
 import android.content.Intent
 import android.os.Bundle
-import com.ryanheise.audioservice.AudioServiceActivity
+import com.ryanheise.audioservice.AudioServiceFragmentActivity
 import com.ryanheise.audioservice.AudioServicePlugin
 
 /**
@@ -12,8 +12,11 @@ import com.ryanheise.audioservice.AudioServicePlugin
  * On a TV nothing plays in the background, and leaving the app must start it
  * fresh next time (as before audio_service): once the activity is finishing
  * (and its plugins have detached) the shared engine is destroyed.
+ *
+ * A FlutterFragmentActivity (audio_service's fragment version, same shared
+ * engine): RevenueCat's paywall and Customer Center need one (2026-11-30).
  */
-class MainActivity : AudioServiceActivity() {
+class MainActivity : AudioServiceFragmentActivity() {
     // "Hey Google, play … on Marquee": opened (or brought back) with a
     // MEDIA_PLAY_FROM_SEARCH intent. Not again when Android recreates the
     // activity from saved state.

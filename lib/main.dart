@@ -17,6 +17,7 @@ import 'core/backend.dart';
 import 'core/car_library.dart';
 import 'core/car_log.dart';
 import 'core/car_watch.dart';
+import 'core/pro.dart';
 import 'core/providers.dart';
 import 'core/storage.dart';
 import 'ui/music.dart';
@@ -99,6 +100,9 @@ Future<void> main() async {
     container: container,
     child: const MarqueeApp(),
   ));
+  // Marquee Pro's status from the store, in the background (nothing where
+  // purchases can't work: desktop, release builds without a Play key).
+  container.read(proProvider);
 }
 
 /// The car's own art folder (`<cache>/car_art`), served by ArtProvider.kt.
