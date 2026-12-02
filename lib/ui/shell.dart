@@ -75,11 +75,24 @@ class _AppShellState extends State<AppShell> {
   void _go(int i) =>
       shell.goBranch(i, initialLocation: i == shell.currentIndex);
 
-  bool _inNav(FocusNode node) =>
-      node == _navArea || node.ancestors.contains(_navArea);
+  /// Whether [node] is [area] or sits under it now. Walks the real parent
+  /// chain: `FocusNode.ancestors` is cached, and a node detached when its
+  /// widget went away (a library hidden in Settings removes its card) kept
+  /// listing its old page, so Right from the rail asked a dead node for focus
+  /// and nothing happened (the Google TV, 2026-12-02).
+  static bool _under(FocusNode node, FocusNode area) {
+    for (FocusNode? n = node; n != null; n = n.parent) {
+      if (n == area) return true;
+    }
+    return false;
+  }
 
-  bool _inMini(FocusNode node) =>
-      node == _miniArea || node.ancestors.contains(_miniArea);
+  /// [node]'s widget is still in the tree.
+  static bool _alive(FocusNode node) => node.context?.mounted ?? false;
+
+  bool _inNav(FocusNode node) => _under(node, _navArea);
+
+  bool _inMini(FocusNode node) => _under(node, _miniArea);
 
   /// The focusable controls in [area] that aren't inside another one (an
   /// InkWell holding buttons counts once). Descendants list children before
@@ -105,7 +118,7 @@ class _AppShellState extends State<AppShell> {
   void _moveInRail(FocusNode node, TraversalDirection dir) {
     double top(FocusNode n) => n.rect.top;
     final stops = _stops(_navArea)..sort((a, b) => top(a).compareTo(top(b)));
-    final at = stops.indexWhere((n) => n == node || node.ancestors.contains(n));
+    final at = stops.indexWhere((n) => _under(node, n));
     if (at < 0) return;
     final to = at + (dir == TraversalDirection.down ? 1 : -1);
     if (to >= 0 && to < stops.length) stops[to].requestFocus();
@@ -130,10 +143,10 @@ class _AppShellState extends State<AppShell> {
   /// Whether [n] can take focus where the user can see it: the mini player,
   /// or the page on top of the current tab (not one covered by it).
   bool _usable(FocusNode? n) {
-    if (n == null || n.context == null || !n.canRequestFocus) return false;
+    if (n == null || !_alive(n) || !n.canRequestFocus) return false;
     if (_inMini(n)) return true;
     final page = _topPage;
-    return page != null && n.ancestors.contains(page);
+    return page != null && n != page && _under(n, page);
   }
 
   /// Focus [preferred] if it is still usable, else the page on top: where it
@@ -149,9 +162,9 @@ class _AppShellState extends State<AppShell> {
     while (n is FocusScopeNode && n.focusedChild != null) {
       n = n.focusedChild!;
     }
-    if (n is FocusScopeNode || !n.canRequestFocus) {
+    if (n is FocusScopeNode || !_usable(n)) {
       for (final d in page.traversalDescendants) {
-        if (d.canRequestFocus && !d.skipTraversal) {
+        if (d.canRequestFocus && !d.skipTraversal && _alive(d)) {
           d.requestFocus();
           return;
         }

@@ -1245,6 +1245,70 @@ void main() {
     expect(exits, ['SystemNavigator.pop']);
   });
 
+  // The Google TV, 2026-12-02: after hiding a library in Settings, Right from
+  // the rail on the Libraries tab did nothing. The remembered card was the
+  // hidden library's: removed, but Flutter's cached `ancestors` still listed
+  // the page, so it passed as usable and the request went to a dead node.
+  testWidgets('TV: Right from the rail survives the remembered card going away',
+      (tester) async {
+    await _pump(tester, const Size(1920, 1080), tv: true);
+    FocusNode? focus() => FocusManager.instance.primaryFocus;
+    bool inNav() => focus()?.debugLabel?.startsWith('nav ') ?? false;
+    Future<void> press(LogicalKeyboardKey k) async {
+      await tester.sendKeyEvent(k);
+      await tester.pumpAndSettle();
+    }
+    Future<void> toRail() async {
+      for (var i = 0; i < 12 && !inNav(); i++) {
+        await press(LogicalKeyboardKey.arrowLeft);
+      }
+    }
+    String text() {
+      var t = '';
+      void walk(Element e) {
+        if (t.isEmpty && e.widget is Text) t = (e.widget as Text).data ?? '';
+        e.visitChildren(walk);
+      }
+      final ctx = focus()?.context;
+      if (ctx is Element) ctx.visitChildren(walk);
+      return t;
+    }
+
+    // Libraries: onto the Movies card, then to the rail (it's remembered).
+    await press(LogicalKeyboardKey.arrowDown);
+    await toRail();
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(focus()?.debugLabel, 'nav Libraries');
+    await press(LogicalKeyboardKey.enter);
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(text(), 'Movies');
+    await toRail();
+
+    // Settings: hide Movies, by keys.
+    for (var i = 0; i < 3; i++) {
+      await press(LogicalKeyboardKey.arrowDown);
+    }
+    expect(focus()?.debugLabel, 'nav Settings');
+    await press(LogicalKeyboardKey.enter);
+    await press(LogicalKeyboardKey.arrowRight); // the server's Libraries row
+    await press(LogicalKeyboardKey.enter); // expand
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(text(), 'Movies');
+    await press(LogicalKeyboardKey.enter); // hide it
+    await toRail();
+
+    // Back to Libraries: Right lands on a card on the page.
+    for (var i = 0; i < 3; i++) {
+      await press(LogicalKeyboardKey.arrowUp);
+    }
+    expect(focus()?.debugLabel, 'nav Libraries');
+    await press(LogicalKeyboardKey.enter);
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(inNav(), isFalse, reason: 'Right stayed on the rail');
+    expect(focus()?.context?.findAncestorWidgetOfExactType<LibrariesScreen>(),
+        isNotNull);
+  });
+
   testWidgets('drop-down menus take focus for the remote and give it back',
       (tester) async {
     await _pump(tester, const Size(1920, 1080), tv: true);
