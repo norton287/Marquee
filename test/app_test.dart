@@ -1245,6 +1245,42 @@ void main() {
     expect(exits, ['SystemNavigator.pop']);
   });
 
+  // The Google TV, 2026-12-02: with nothing remembered (a tab opened from the
+  // rail), Right landed on the first card's inner node, which drew no
+  // highlight. It must land on the card itself.
+  testWidgets('TV: Right into a fresh tab focuses a whole card', (tester) async {
+    await _pump(tester, const Size(1920, 1080), tv: true);
+    FocusNode? focus() => FocusManager.instance.primaryFocus;
+    bool inNav() => focus()?.debugLabel?.startsWith('nav ') ?? false;
+    for (var i = 0; i < 12 && !inNav(); i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(focus()?.debugLabel, 'nav Libraries');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    // Back to the rail without touching the page (it has no focus history).
+    for (var i = 0; i < 12 && !inNav(); i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+    }
+    expect(focus()?.debugLabel, 'nav Libraries');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(inNav(), isFalse);
+    expect(focus()?.context?.findAncestorWidgetOfExactType<LibrariesScreen>(),
+        isNotNull);
+    expect(
+        focus()!
+            .ancestors
+            .takeWhile((a) => a is! FocusScopeNode)
+            .every((a) => !a.canRequestFocus || a.skipTraversal),
+        isTrue,
+        reason: 'focus is inside another control');
+  });
+
   // The Google TV, 2026-12-02: after hiding a library in Settings, Right from
   // the rail on the Libraries tab did nothing. The remembered card was the
   // hidden library's: removed, but Flutter's cached `ancestors` still listed
@@ -1307,6 +1343,15 @@ void main() {
     expect(inNav(), isFalse, reason: 'Right stayed on the rail');
     expect(focus()?.context?.findAncestorWidgetOfExactType<LibrariesScreen>(),
         isNotNull);
+    // On a control that shows it's focused: the outermost one, not a node
+    // inside a card (it drew no highlight on the TV).
+    expect(
+        focus()!
+            .ancestors
+            .takeWhile((a) => a is! FocusScopeNode)
+            .every((a) => !a.canRequestFocus || a.skipTraversal),
+        isTrue,
+        reason: 'focus is inside another control');
   });
 
   testWidgets('drop-down menus take focus for the remote and give it back',

@@ -163,12 +163,20 @@ class _AppShellState extends State<AppShell> {
       n = n.focusedChild!;
     }
     if (n is FocusScopeNode || !_usable(n)) {
-      for (final d in page.traversalDescendants) {
-        if (d.canRequestFocus && !d.skipTraversal && _alive(d)) {
-          d.requestFocus();
-          return;
-        }
-      }
+      // Nothing remembered: the control nearest the top left of what's on
+      // screen. Only outermost ones ([_stops]): the first focusable node in
+      // tree order can sit inside a card and draw no highlight (the Google
+      // TV, 2026-12-02).
+      final view = page.rect;
+      final stops = [
+        for (final d in _stops(page))
+          if (d.canRequestFocus && _alive(d) && view.overlaps(d.rect)) d,
+      ]..sort((a, b) {
+          final byTop = a.rect.top.compareTo(b.rect.top);
+          return byTop != 0 ? byTop : a.rect.left.compareTo(b.rect.left);
+        });
+      if (stops.isNotEmpty) stops.first.requestFocus();
+      return;
     }
     n.requestFocus();
   }
