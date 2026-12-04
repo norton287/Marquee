@@ -26,6 +26,7 @@ class AppSettings {
     this.skipBackSeconds = 10,
     this.skipForwardSeconds = 30,
     this.profileServerId,
+    this.proReminderShownFor,
     this.libraryQueries = const {},
     this.carMusicLibrary,
   });
@@ -71,6 +72,10 @@ class AppSettings {
   /// A server of the Plex account whose profile was switched last: the
   /// Home profile button shows that account. A server id, never a token.
   final String? profileServerId;
+
+  /// The Marquee Pro period (its end, ISO 8601) whose "ends tomorrow"
+  /// pop-up was already shown (gated builds; once per period).
+  final String? proReminderShownFor;
 
   /// The one music library Android Auto uses, as [libraryKey]; null = all.
   final String? carMusicLibrary;
@@ -124,6 +129,7 @@ class AppSettings {
     int? skipBackSeconds,
     int? skipForwardSeconds,
     Object? profileServerId = _keep,
+    Object? proReminderShownFor = _keep,
     Map<String, LibraryQuery>? libraryQueries,
     Object? carMusicLibrary = _keep,
   }) =>
@@ -157,6 +163,9 @@ class AppSettings {
         profileServerId: profileServerId == _keep
             ? this.profileServerId
             : profileServerId as String?,
+        proReminderShownFor: proReminderShownFor == _keep
+            ? this.proReminderShownFor
+            : proReminderShownFor as String?,
         carMusicLibrary: carMusicLibrary == _keep
             ? this.carMusicLibrary
             : carMusicLibrary as String?,
@@ -176,6 +185,7 @@ class AppSettings {
         'skipBackSeconds': skipBackSeconds,
         'skipForwardSeconds': skipForwardSeconds,
         'profileServerId': profileServerId,
+        'proReminderShownFor': proReminderShownFor,
         'carMusicLibrary': carMusicLibrary,
         'libraryQueries': {
           for (final e in libraryQueries.entries) e.key: e.value.toJson(),
@@ -215,6 +225,7 @@ class AppSettings {
         skipBackSeconds: _skip(j['skipBackSeconds'], 10),
         skipForwardSeconds: _skip(j['skipForwardSeconds'], 30),
         profileServerId: j['profileServerId'] as String?,
+        proReminderShownFor: j['proReminderShownFor'] as String?,
         carMusicLibrary: j['carMusicLibrary'] as String?,
         libraryQueries: {
           for (final e in ((j['libraryQueries'] as Map?) ?? const {}).entries)

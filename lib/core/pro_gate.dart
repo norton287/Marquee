@@ -31,6 +31,9 @@ final proGateProvider = Provider<ProGate>((ref) {
   return s.known && s.active ? ProGate.open : ProGate.locked;
 });
 
+/// The clock the reminders read (tests pin it).
+final proClockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
+
 /// Pro is active but will really end: cancelled (won't renew), or Google
 /// Play couldn't take the payment. Never for Lifetime or auto-renewing.
 bool proWillEnd(ProStatus s) =>

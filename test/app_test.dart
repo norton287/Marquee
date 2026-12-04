@@ -2423,11 +2423,15 @@ void main() {
         baseUrl: 'http://192.168.1.50:32400', token: 'tok', accountToken: 'acct');
 
     Future<ProviderContainer> gated(WidgetTester tester, FakeProStore store,
-        {bool tv = false, bool demo = true}) async {
+        {bool tv = false,
+        bool demo = true,
+        bool gatedBuild = true,
+        List<Override> extra = const []}) async {
       await _pump(tester, tv ? const Size(1920, 1080) : const Size(390, 844),
           tv: tv, demo: demo, servers: const [plex], overrides: [
+        ...extra,
         proStoreProvider.overrideWithValue(store),
-        proGatedProvider.overrideWithValue(true),
+        proGatedProvider.overrideWithValue(gatedBuild),
         trackPlayerFactoryProvider.overrideWithValue(FakeTrackPlayer.new),
       ]);
       return ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
@@ -2593,6 +2597,88 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.calls, ['paywall']);
       expect(find.byType(AddServerScreen), findsNothing);
+    });
+
+    test('AppSettings proReminderShownFor round-trips', () {
+      const a = AppSettings(proReminderShownFor: '2026-12-09T12:00:00.000Z');
+      final b = AppSettings.fromJson(a.toJson(), const {});
+      expect(b.proReminderShownFor, '2026-12-09T12:00:00.000Z');
+      expect(b.copyWith(proReminderShownFor: null).proReminderShownFor, isNull);
+      expect(b.copyWith().proReminderShownFor, '2026-12-09T12:00:00.000Z');
+    });
+
+    final now = DateTime.utc(2026, 12, 4, 12);
+    ProStatus ending(Duration left, {bool billing = false, bool renews = false}) =>
+        ProStatus(
+            available: true, known: true, active: true, plan: ProPlan.monthly,
+            willRenew: renews, billingIssue: billing, expires: now.add(left));
+    final clock = proClockProvider.overrideWithValue(() => now);
+
+    testWidgets('banner: a cancelled plan ending in 2 days', (tester) async {
+      await gated(tester, FakeProStore(status: ending(const Duration(days: 2))),
+          extra: [clock]);
+      expect(find.text('Marquee Pro ends in 2 days. Your servers will lock.'),
+          findsOneWidget);
+      expect(find.text('Keep Pro'), findsOneWidget);
+      expect(find.text('Marquee Pro ends tomorrow'), findsNothing); // no pop-up yet
+    });
+
+    testWidgets('no reminders for auto-renew, Lifetime or free builds',
+        (tester) async {
+      await gated(tester,
+          FakeProStore(status: ending(const Duration(hours: 20), renews: true)),
+          extra: [clock]);
+      expect(find.text('Keep Pro'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await gated(tester, FakeProStore(status: const ProStatus(
+          available: true, known: true, active: true, plan: ProPlan.lifetime)),
+          extra: [clock]);
+      expect(find.text('Keep Pro'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await gated(tester, FakeProStore(status: ending(const Duration(hours: 20))),
+          gatedBuild: false, extra: [clock]);
+      expect(find.text('Keep Pro'), findsNothing);
+    });
+
+    testWidgets('pop-up once per period, the day before', (tester) async {
+      final store = FakeProStore(status: ending(const Duration(hours: 20)));
+      final c = await gated(tester, store, extra: [clock]);
+      expect(find.text('Marquee Pro ends tomorrow'), findsOneWidget);
+      await tester.tap(find.text('Not now'));
+      await tester.pumpAndSettle();
+      expect(find.text('Marquee Pro ends tomorrow'), findsNothing);
+      expect(c.read(settingsProvider).proReminderShownFor,
+          now.add(const Duration(hours: 20)).toIso8601String());
+      store.push(ending(const Duration(hours: 20))); // same period again
+      await tester.pumpAndSettle();
+      expect(find.text('Marquee Pro ends tomorrow'), findsNothing);
+      store.push(ending(const Duration(hours: 22))); // a new period
+      await tester.pumpAndSettle();
+      expect(find.text('Marquee Pro ends tomorrow'), findsOneWidget);
+    });
+
+    testWidgets('payment problem wording', (tester) async {
+      await gated(tester,
+          FakeProStore(
+              status: ending(const Duration(days: 2), billing: true, renews: true)),
+          extra: [clock]);
+      expect(
+          find.text("Google Play couldn't take the payment. Update it to keep Marquee Pro."),
+          findsOneWidget);
+    });
+
+    testWidgets('TV: the pop-up focuses Keep Pro', (tester) async {
+      await gated(tester, FakeProStore(status: ending(const Duration(hours: 20))),
+          tv: true, extra: [clock]);
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      expect(ctx?.findAncestorWidgetOfExactType<FilledButton>(), isNotNull);
+      String? label;
+      void walk(Element e) {
+        if (label == null && e.widget is Text) label = (e.widget as Text).data;
+        e.visitChildren(walk);
+      }
+      if (ctx is Element) ctx.visitChildren(walk);
+      expect(label, 'Keep Pro');
     });
   });
 

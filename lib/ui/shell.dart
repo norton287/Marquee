@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/providers.dart';
 import 'add_server_screen.dart';
 import 'music.dart';
+import 'pro_widgets.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -300,7 +301,8 @@ class _AppShellState extends State<AppShell> {
     final l = AppLayout.of(context);
     final body = Column(
       children: [
-        Expanded(child: shell),
+        // The one-time "Marquee Pro ends tomorrow" pop-up (gated builds).
+        Expanded(child: ProReminderHost(child: shell)),
         Focus(
           focusNode: _miniArea,
           child: FocusTraversalGroup(child: const MiniPlayer()),

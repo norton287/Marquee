@@ -38,6 +38,16 @@ class HomeScreen extends ConsumerWidget {
         onRefresh: refresh,
         child: CustomScrollView(
           slivers: [
+            // Marquee Pro about to end (gated builds): the banner.
+            SliverToBoxAdapter(
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(l.gutter, 0, l.gutter, 0),
+                  child: const ProEndingBanner(),
+                ),
+              ),
+            ),
             // Every saved server locked (Marquee Pro gate) and no demo:
             // say so instead of empty rows.
             if (servers.isEmpty && locked.isNotEmpty)

@@ -363,7 +363,7 @@ class _ProSection extends ConsumerWidget {
       _ => 'Subscription',
     };
     if (s.billingIssue) {
-      return '$plan · payment problem: update it in Google Play';
+      return "$plan · Google Play couldn't take the payment. Update it to keep Marquee Pro.";
     }
     if (s.plan == ProPlan.lifetime || end == null) return plan;
     return '$plan · ${s.willRenew ? 'renews' : 'ends'} ${_date(end)}';

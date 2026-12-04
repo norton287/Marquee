@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../core/pro.dart';
 import '../core/pro_gate.dart';
 import '../core/providers.dart';
+import '../core/storage.dart';
 import 'add_server_screen.dart' show demoServer;
 import 'theme.dart';
 
@@ -114,4 +115,200 @@ Future<void> openAddServer(
     if (!context.mounted || ref.read(proGateProvider) == ProGate.locked) return;
   }
   await context.push('/add-server?kind=$kind');
+}
+
+/// What the reminders say, or null when Pro isn't about to end.
+String? proEndingMessage(ProStatus s, DateTime now) {
+  final left = proTimeLeft(s, now);
+  if (left == null) return null;
+  if (s.billingIssue) {
+    return "Google Play couldn't take the payment. Update it to keep Marquee Pro.";
+  }
+  final days = (left.inMinutes / (24 * 60)).ceil();
+  return days <= 1
+      ? 'Marquee Pro ends tomorrow. Your servers will lock.'
+      : 'Marquee Pro ends in $days days. Your servers will lock.';
+}
+
+/// Keep Pro: Google Play's subscriptions page (update the payment or
+/// resubscribe there).
+Future<void> _keepPro(BuildContext context, WidgetRef ref) async {
+  try {
+    await ref.read(proProvider.notifier).manage();
+  } on ProException catch (e) {
+    if (context.mounted) ProNeededCard._say(context, e.message);
+  }
+}
+
+/// Top of Home on gated builds in the last 3 days before Pro really ends
+/// (cancelled, or a payment problem). Dismissed until the app restarts.
+class ProEndingBanner extends ConsumerStatefulWidget {
+  const ProEndingBanner({super.key});
+
+  @override
+  ConsumerState<ProEndingBanner> createState() => _ProEndingBannerState();
+}
+
+class _ProEndingBannerState extends ConsumerState<ProEndingBanner> {
+  bool _dismissed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_dismissed || !ref.watch(proGatedProvider)) return const SizedBox.shrink();
+    final s = ref.watch(proProvider);
+    final now = ref.watch(proClockProvider)();
+    final left = proTimeLeft(s, now);
+    final text = proEndingMessage(s, now);
+    if (left == null || text == null || left > const Duration(days: 3)) {
+      return const SizedBox.shrink();
+    }
+    return Material(
+      color: Palette.surfaceHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: Palette.accent),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+        child: Row(children: [
+          const Icon(Icons.schedule_rounded, color: Palette.accent),
+          const SizedBox(width: 10),
+          Expanded(child: Text(text)),
+          const SizedBox(width: 8),
+          FilledButton(
+            onPressed: () => _keepPro(context, ref),
+            child: const Text('Keep Pro'),
+          ),
+          IconButton(
+            tooltip: 'Dismiss',
+            onPressed: () => setState(() => _dismissed = true),
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// The one-time "Marquee Pro ends tomorrow" pop-up (gated builds, within
+/// 24 hours, once per subscription period: remembered by its end date in
+/// AppSettings.proReminderShownFor). Checked when the status changes and
+/// when the app comes back to the front.
+class ProReminderHost extends ConsumerStatefulWidget {
+  const ProReminderHost({super.key, required this.child});
+  final Widget child;
+
+  @override
+  ConsumerState<ProReminderHost> createState() => _ProReminderHostState();
+}
+
+class _ProReminderHostState extends ConsumerState<ProReminderHost> {
+  late final AppLifecycleListener _life;
+  bool _showing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _life = AppLifecycleListener(onResume: _check);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+  }
+
+  @override
+  void dispose() {
+    _life.dispose();
+    super.dispose();
+  }
+
+  void _check() {
+    if (!mounted || _showing || !ref.read(proGatedProvider)) return;
+    final s = ref.read(proProvider);
+    final now = ref.read(proClockProvider)();
+    final left = proTimeLeft(s, now);
+    final end = s.expires;
+    final text = proEndingMessage(s, now);
+    if (left == null || end == null || text == null) return;
+    if (left > const Duration(hours: 24)) return;
+    final period = end.toIso8601String();
+    if (ref.read(settingsProvider).proReminderShownFor == period) return;
+    ref
+        .read(settingsProvider.notifier)
+        .change((x) => x.copyWith(proReminderShownFor: period));
+    _showing = true;
+    showDialog<void>(
+      context: context,
+      builder: (dialog) => _ProEndingDialog(
+        text: text,
+        onKeep: () {
+          Navigator.of(dialog).pop();
+          _keepPro(context, ref);
+        },
+      ),
+    ).whenComplete(() => _showing = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<ProStatus>(proProvider, (_, _) => _check());
+    return widget.child;
+  }
+}
+
+/// "Marquee Pro ends tomorrow". Keeps the remote's focus: a page under it
+/// that loads late (Home's Resume) would otherwise autofocus over it (TV).
+class _ProEndingDialog extends StatefulWidget {
+  const _ProEndingDialog({required this.text, required this.onKeep});
+  final String text;
+  final VoidCallback onKeep;
+
+  @override
+  State<_ProEndingDialog> createState() => _ProEndingDialogState();
+}
+
+class _ProEndingDialogState extends State<_ProEndingDialog> {
+  final _keep = FocusNode(debugLabel: 'pro reminder: keep');
+  final _area = FocusScopeNode(debugLabel: 'pro reminder');
+
+  void _guard() {
+    final f = FocusManager.instance.primaryFocus;
+    if (!mounted || f == null) return;
+    for (FocusNode? n = f; n != null; n = n.parent) {
+      if (n == _area) return;
+    }
+    _keep.requestFocus();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(_guard);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_guard);
+    _keep.dispose();
+    _area.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FocusScope(
+        node: _area,
+        child: AlertDialog(
+          title: const Text('Marquee Pro ends tomorrow'),
+          content: Text(widget.text),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              focusNode: _keep,
+              autofocus: true,
+              onPressed: widget.onKeep,
+              child: const Text('Keep Pro'),
+            ),
+          ],
+        ),
+      );
 }
