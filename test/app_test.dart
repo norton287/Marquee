@@ -2541,6 +2541,59 @@ void main() {
       }
       expect(focusedText(), 'Resubscribe');
     });
+
+    Future<FakeProStore> welcome(WidgetTester tester, FakeProStore store,
+        {bool gatedBuild = true}) async {
+      await _pump(tester, const Size(390, 844), demo: false, overrides: [
+        proStoreProvider.overrideWithValue(store),
+        proGatedProvider.overrideWithValue(gatedBuild),
+      ]);
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+      return store;
+    }
+
+    testWidgets('locked: Connect Plex opens the paywall first', (tester) async {
+      final store = await welcome(tester, FakeProStore(status: knownFree));
+      await tester.tap(find.text('Connect Plex'));
+      await tester.pumpAndSettle();
+      expect(store.calls, ['paywall']);
+      expect(find.byType(AddServerScreen), findsNothing);
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+    });
+
+    testWidgets('buying on the paywall continues to the sign-in',
+        (tester) async {
+      final store = FakeProStore(status: knownFree)
+        ..paywallOutcome = ProOutcome.purchased
+        ..afterPaywall = activeYearly;
+      await welcome(tester, store);
+      await tester.tap(find.text('Connect Jellyfin'));
+      await tester.pumpAndSettle();
+      expect(store.calls, ['paywall']);
+      expect(find.byType(AddServerScreen), findsOneWidget);
+    });
+
+    testWidgets('free build: Connect Plex goes straight to the sign-in',
+        (tester) async {
+      final store =
+          await welcome(tester, FakeProStore(status: knownFree), gatedBuild: false);
+      await tester.tap(find.text('Connect Plex'));
+      await tester.pumpAndSettle();
+      expect(store.calls, isEmpty);
+      expect(find.byType(AddServerScreen), findsOneWidget);
+    });
+
+    testWidgets('locked: adding a server in Settings opens the paywall',
+        (tester) async {
+      final store = FakeProStore(status: knownFree);
+      await gated(tester, store);
+      await tester.tap(find.text('Settings').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Jellyfin'));
+      await tester.pumpAndSettle();
+      expect(store.calls, ['paywall']);
+      expect(find.byType(AddServerScreen), findsNothing);
+    });
   });
 
   test('skip lengths default to 10/30, round-trip, and reject odd values',

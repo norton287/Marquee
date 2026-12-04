@@ -2,7 +2,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../core/backend.dart';
 import '../core/car_log.dart';
@@ -15,6 +14,7 @@ import '../core/storage.dart';
 import 'add_server_screen.dart';
 import 'phone_input.dart';
 import 'libraries_screen.dart';
+import 'pro_widgets.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -133,13 +133,13 @@ class SettingsScreen extends ConsumerWidget {
                       children: [
                         OutlinedButton.icon(
                           onPressed: () =>
-                              context.push('/add-server?kind=plex'),
+                              openAddServer(context, ref, 'plex'),
                           icon: const Icon(Icons.add_rounded, size: 18),
                           label: const Text('Plex'),
                         ),
                         OutlinedButton.icon(
                           onPressed: () =>
-                              context.push('/add-server?kind=jellyfin'),
+                              openAddServer(context, ref, 'jellyfin'),
                           icon: const Icon(Icons.add_rounded, size: 18),
                           label: const Text('Jellyfin'),
                         ),
@@ -488,7 +488,10 @@ class _NetworkLabel extends StatelessWidget {
             Icon(local ? Icons.home_rounded : Icons.public_rounded,
                 size: 14, color: Palette.muted),
             const SizedBox(width: 4),
-            Text(local ? 'Home network' : 'Over the internet'),
+            Flexible(
+              child: Text(local ? 'Home network' : 'Over the internet',
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
           ],
         ),
       );

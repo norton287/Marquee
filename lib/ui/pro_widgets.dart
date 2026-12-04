@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../core/pro.dart';
+import '../core/pro_gate.dart';
 import '../core/providers.dart';
 import 'add_server_screen.dart' show demoServer;
 import 'theme.dart';
@@ -100,4 +102,16 @@ class ProNeededCard extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Connect Plex / Connect Jellyfin / add a server. While the Marquee Pro
+/// gate is locked the paywall comes first; buying (or restoring) goes on to
+/// the sign-in, anything else stays put.
+Future<void> openAddServer(
+    BuildContext context, WidgetRef ref, String kind) async {
+  if (ref.read(proGateProvider) == ProGate.locked) {
+    await ref.read(proProvider.notifier).upgrade();
+    if (!context.mounted || ref.read(proGateProvider) == ProGate.locked) return;
+  }
+  await context.push('/add-server?kind=$kind');
 }

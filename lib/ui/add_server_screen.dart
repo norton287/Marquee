@@ -14,6 +14,7 @@ import '../core/providers.dart';
 import 'music.dart';
 import 'phone_input.dart';
 import 'shell.dart';
+import 'pro_widgets.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -58,12 +59,12 @@ class WelcomeScreen extends ConsumerWidget {
                 const SizedBox(height: 28),
                 FilledButton(
                   autofocus: tv,
-                  onPressed: () => context.push('/add-server?kind=plex'),
+                  onPressed: () => openAddServer(context, ref, 'plex'),
                   child: const Text('Connect Plex'),
                 ),
                 const SizedBox(height: 10),
                 FilledButton(
-                  onPressed: () => context.push('/add-server?kind=jellyfin'),
+                  onPressed: () => openAddServer(context, ref, 'jellyfin'),
                   child: const Text('Connect Jellyfin'),
                 ),
                 const SizedBox(height: 10),
