@@ -139,28 +139,37 @@ Future<void> _keepPro(BuildContext context, WidgetRef ref) async {
   }
 }
 
-/// Top of Home on gated builds in the last 3 days before Pro really ends
-/// (cancelled, or a payment problem). Dismissed until the app restarts.
-class ProEndingBanner extends ConsumerStatefulWidget {
+/// The banner's text: gated builds, in the last 3 days before Pro really
+/// ends (cancelled, or a payment problem); null otherwise. Home adds the
+/// banner only when this is set (an empty slot padded the top, final review).
+final proBannerTextProvider = Provider<String?>((ref) {
+  if (!ref.watch(proGatedProvider)) return null;
+  if (ref.watch(proBannerDismissedProvider)) return null;
+  final s = ref.watch(proProvider);
+  final now = ref.watch(proClockProvider)();
+  final left = proTimeLeft(s, now);
+  if (left == null || left > const Duration(days: 3)) return null;
+  return proEndingMessage(s, now);
+});
+
+/// The banner was dismissed (until the app restarts).
+final proBannerDismissedProvider =
+    NotifierProvider<_Dismissed, bool>(_Dismissed.new);
+
+class _Dismissed extends Notifier<bool> {
+  @override
+  bool build() => false;
+  void dismiss() => state = true;
+}
+
+/// Top of Home while [proBannerTextProvider] has something to say.
+class ProEndingBanner extends ConsumerWidget {
   const ProEndingBanner({super.key});
 
   @override
-  ConsumerState<ProEndingBanner> createState() => _ProEndingBannerState();
-}
-
-class _ProEndingBannerState extends ConsumerState<ProEndingBanner> {
-  bool _dismissed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    if (_dismissed || !ref.watch(proGatedProvider)) return const SizedBox.shrink();
-    final s = ref.watch(proProvider);
-    final now = ref.watch(proClockProvider)();
-    final left = proTimeLeft(s, now);
-    final text = proEndingMessage(s, now);
-    if (left == null || text == null || left > const Duration(days: 3)) {
-      return const SizedBox.shrink();
-    }
+  Widget build(BuildContext context, WidgetRef ref) {
+    final text = ref.watch(proBannerTextProvider);
+    if (text == null) return const SizedBox.shrink();
     return Material(
       color: Palette.surfaceHigh,
       shape: RoundedRectangleBorder(
@@ -180,7 +189,8 @@ class _ProEndingBannerState extends ConsumerState<ProEndingBanner> {
           ),
           IconButton(
             tooltip: 'Dismiss',
-            onPressed: () => setState(() => _dismissed = true),
+            onPressed: () =>
+                ref.read(proBannerDismissedProvider.notifier).dismiss(),
             icon: const Icon(Icons.close_rounded),
           ),
         ]),

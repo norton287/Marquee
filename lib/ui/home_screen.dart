@@ -38,8 +38,10 @@ class HomeScreen extends ConsumerWidget {
         onRefresh: refresh,
         child: CustomScrollView(
           slivers: [
-            // Marquee Pro about to end (gated builds): the banner.
-            SliverToBoxAdapter(
+            // Marquee Pro about to end (gated builds): the banner. Only
+            // when there's one: an empty slot still padded the top.
+            if (ref.watch(proBannerTextProvider) != null)
+              SliverToBoxAdapter(
               child: SafeArea(
                 bottom: false,
                 child: Padding(

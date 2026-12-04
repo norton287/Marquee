@@ -28,7 +28,19 @@ final proGateProvider = Provider<ProGate>((ref) {
   final s = ref.watch(proProvider);
   if (!s.settled) return ProGate.locked;
   if (!s.available) return ProGate.open;
-  return s.known && s.active ? ProGate.open : ProGate.locked;
+  if (!s.known || !s.active) return ProGate.locked;
+  // A cancelled plan whose paid period is over locks even while the cached
+  // status still says active (offline, or RevenueCat blocked). Auto-renewing
+  // plans stay trusted: a paying user offline is never locked out (final
+  // review, 2026-12-04).
+  final end = s.expires;
+  if (!s.willRenew &&
+      s.plan != ProPlan.lifetime &&
+      end != null &&
+      ref.watch(proClockProvider)().isAfter(end)) {
+    return ProGate.locked;
+  }
+  return ProGate.open;
 });
 
 /// The clock the reminders read (tests pin it).

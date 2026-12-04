@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/pro_gate.dart';
 import '../core/providers.dart';
 import 'nav.dart';
+import 'pro_widgets.dart';
 import 'theme.dart';
 
 // ---------------------------------------------------------------------------
@@ -760,6 +761,7 @@ class MessageView extends StatelessWidget {
     this.body,
     this.action,
     this.onAction,
+    this.content,
   });
   final IconData icon;
   final String title;
@@ -767,8 +769,19 @@ class MessageView extends StatelessWidget {
   final String? action;
   final VoidCallback? onAction;
 
+  /// Shown instead of the icon, title and action (a locked server's card).
+  final Widget? content;
+
   factory MessageView.error(Object error, {VoidCallback? onRetry}) =>
-      MessageView(
+      error is ProLocked
+          // A server locked by the Marquee Pro gate: the way back in, not
+          // an error (final review, 2026-12-04).
+          ? const MessageView(
+              icon: Icons.lock_outline_rounded,
+              title: 'Marquee Pro needed',
+              content: ProNeededCard(offerDemo: true),
+            )
+          : MessageView(
         icon: Icons.cloud_off_outlined,
         title: 'Something went wrong',
         body: friendlyError(error),
@@ -778,6 +791,15 @@ class MessageView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final custom = content;
+    if (custom != null) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Padding(padding: const EdgeInsets.all(24), child: custom),
+        ),
+      );
+    }
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),

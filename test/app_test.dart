@@ -36,6 +36,7 @@ import 'package:marquee/ui/library_screen.dart';
 import 'package:marquee/ui/manage.dart';
 import 'package:marquee/ui/music.dart';
 import 'package:marquee/ui/nav.dart';
+import 'package:marquee/ui/pro_widgets.dart';
 import 'package:marquee/ui/phone_input.dart';
 import 'package:marquee/ui/player/player_widgets.dart';
 import 'package:marquee/ui/player/up_next.dart';
@@ -2394,6 +2395,26 @@ void main() {
       expect(c.read(proProvider).active, isTrue);
     });
 
+    test('a cancelled plan whose paid period has passed locks', () async {
+      // Final review: the cached status stays "active" offline (or with
+      // RevenueCat blocked); the spec locks once the paid period is over.
+      final now = DateTime.utc(2026, 12, 10);
+      ProStatus cached(bool renews) => ProStatus(
+          available: true, known: true, active: true, plan: ProPlan.monthly,
+          willRenew: renews, expires: DateTime.utc(2026, 12, 9));
+      for (final (renews, want) in [(false, ProGate.locked), (true, ProGate.open)]) {
+        final c = ProviderContainer(overrides: [
+          proStoreProvider.overrideWithValue(FakeProStore(status: cached(renews))),
+          proGatedProvider.overrideWithValue(true),
+          proClockProvider.overrideWithValue(() => now),
+        ]);
+        addTearDown(c.dispose);
+        c.read(proProvider);
+        await pumpEventQueue();
+        expect(c.read(proGateProvider), want, reason: 'willRenew=$renews');
+      }
+    });
+
     test('proWillEnd and proTimeLeft', () {
       final now = DateTime.utc(2026, 12, 4, 12);
       expect(proWillEnd(activeYearly), isFalse); // renews
@@ -2523,7 +2544,11 @@ void main() {
       final c = await gated(tester, FakeProStore(status: knownFree));
       c.read(routerProvider).go('/home/item?s=plex1&id=1&k=movie');
       await tester.pumpAndSettle();
-      expect(find.text('Marquee Pro needed for this server.'), findsOneWidget);
+      // The card, not an error line (final review: the spec's screen).
+      expect(find.text('Marquee Pro needed'), findsOneWidget);
+      expect(find.text('Resubscribe'), findsOneWidget);
+      expect(find.text('Look around with the demo library'), findsOneWidget);
+      expect(find.text('Something went wrong'), findsNothing);
       expect(find.textContaining('removed'), findsNothing);
     });
 
@@ -2665,6 +2690,16 @@ void main() {
       expect(
           find.text("Google Play couldn't take the payment. Update it to keep Marquee Pro."),
           findsOneWidget);
+    });
+
+    testWidgets('no banner, no space for one, when Pro is not ending',
+        (tester) async {
+      // Final review: an empty banner slot still padded Home's top by the
+      // status bar, pushing the edge-to-edge hero down (free builds too).
+      await gated(tester, FakeProStore(status: activeYearly), gatedBuild: false,
+          extra: [clock]);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(find.byType(ProEndingBanner, skipOffstage: false), findsNothing);
     });
 
     testWidgets('TV: the pop-up focuses Keep Pro', (tester) async {
