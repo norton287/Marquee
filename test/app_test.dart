@@ -25,6 +25,7 @@ import 'package:marquee/core/network.dart';
 import 'package:marquee/core/phone_input.dart';
 import 'package:marquee/core/plex.dart';
 import 'package:marquee/core/pro.dart';
+import 'package:marquee/core/pro_gate.dart';
 import 'package:marquee/core/providers.dart';
 import 'package:marquee/core/storage.dart';
 import 'package:marquee/core/voice_search.dart';
@@ -2314,6 +2315,100 @@ void main() {
       expect(store.calls, ['restore']);
       expect(find.text('No Marquee Pro purchases found for this account'),
           findsOneWidget);
+    });
+  });
+
+  // Marquee Pro gating (branch pro-gating, 2026-12-04): on gated builds only
+  // the demo library works without Pro. Spec:
+  // docs/superpowers/specs/2026-12-04-pro-gating-design.md
+  group('Marquee Pro gate', () {
+    const activeYearly = ProStatus(
+        available: true, known: true, active: true, plan: ProPlan.yearly,
+        willRenew: true);
+    const knownFree = ProStatus(available: true, known: true);
+
+    Future<ProviderContainer> gate(FakeProStore store, {required bool gated}) async {
+      final c = ProviderContainer(overrides: [
+        proStoreProvider.overrideWithValue(store),
+        proGatedProvider.overrideWithValue(gated),
+      ]);
+      addTearDown(c.dispose);
+      c.read(proProvider);
+      return c;
+    }
+
+    test('free builds never lock', () async {
+      final c = await gate(FakeProStore(status: knownFree), gated: false);
+      await pumpEventQueue();
+      expect(c.read(proGateProvider), ProGate.open);
+    });
+
+    test('gated: locked until a status is known', () async {
+      final c = await gate(FakeProStore(status: activeYearly), gated: true);
+      expect(c.read(proSettledProvider), isFalse);
+      expect(c.read(proGateProvider), ProGate.locked);
+      await pumpEventQueue();
+      expect(c.read(proSettledProvider), isTrue);
+      expect(c.read(proGateProvider), ProGate.open);
+    });
+
+    test('gated: a store that cannot start leaves the app open', () async {
+      final c = await gate(FakeProStore(available: false), gated: true);
+      await pumpEventQueue();
+      expect(c.read(proSettledProvider), isTrue);
+      expect(c.read(proGateProvider), ProGate.open);
+    });
+
+    test('gated: known inactive is locked, active is open', () async {
+      final store = FakeProStore(status: knownFree);
+      final c = await gate(store, gated: true);
+      await pumpEventQueue();
+      expect(c.read(proGateProvider), ProGate.locked);
+      store.push(activeYearly);
+      expect(c.read(proGateProvider), ProGate.open);
+    });
+
+    test('gated: a status never read stays locked', () async {
+      final store = FakeProStore(status: activeYearly)..failStatus = true;
+      final c = await gate(store, gated: true);
+      await pumpEventQueue();
+      expect(c.read(proGateProvider), ProGate.locked);
+    });
+
+    test('a failed refresh keeps the last known status', () async {
+      final store = FakeProStore(status: activeYearly)
+        ..paywallOutcome = ProOutcome.alreadyActive;
+      final c = await gate(store, gated: true);
+      await pumpEventQueue();
+      expect(c.read(proGateProvider), ProGate.open);
+      store.failStatus = true; // offline now
+      await c.read(proProvider.notifier).upgrade();
+      expect(c.read(proGateProvider), ProGate.open);
+      expect(c.read(proProvider).active, isTrue);
+    });
+
+    test('proWillEnd and proTimeLeft', () {
+      final now = DateTime.utc(2026, 12, 4, 12);
+      expect(proWillEnd(activeYearly), isFalse); // renews
+      expect(proTimeLeft(activeYearly, now), isNull);
+      final cancelled = ProStatus(
+          available: true, known: true, active: true, plan: ProPlan.monthly,
+          expires: now.add(const Duration(days: 2)));
+      expect(proWillEnd(cancelled), isTrue);
+      expect(proTimeLeft(cancelled, now), const Duration(days: 2));
+      const lifetime = ProStatus(
+          available: true, known: true, active: true, plan: ProPlan.lifetime);
+      expect(proWillEnd(lifetime), isFalse);
+      final unpaid = ProStatus(
+          available: true, known: true, active: true, plan: ProPlan.yearly,
+          willRenew: true, billingIssue: true,
+          expires: now.add(const Duration(hours: 5)));
+      expect(proWillEnd(unpaid), isTrue);
+      expect(proTimeLeft(unpaid, now), const Duration(hours: 5));
+      final past = ProStatus(
+          available: true, known: true, active: true, plan: ProPlan.monthly,
+          expires: now.subtract(const Duration(hours: 1)));
+      expect(proTimeLeft(past, now), Duration.zero);
     });
   });
 
@@ -7683,6 +7778,7 @@ class FakeProStore implements ProStore {
   final bool available;
   ProStatus status;
   ProOutcome paywallOutcome = ProOutcome.cancelled;
+  bool failStatus = false;
   ProStatus? afterPaywall;
   ProStatus? afterRestore;
   final calls = <String>[];
@@ -7691,7 +7787,10 @@ class FakeProStore implements ProStore {
   @override
   Future<bool> start() async => available;
   @override
-  Future<ProStatus> currentStatus() async => status;
+  Future<ProStatus> currentStatus() async {
+    if (failStatus) throw const ProException('offline');
+    return status;
+  }
   @override
   void onChange(void Function(ProStatus) listener) => _listener = listener;
   void push(ProStatus s) => _listener?.call(status = s);

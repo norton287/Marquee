@@ -65,11 +65,19 @@ class ProStatus {
     this.willRenew = false,
     this.billingIssue = false,
     this.managementUrl,
+    this.known = false,
+    this.settled = true,
   });
 
-  /// Purchases can't work here (see [revenueCatKey]) or the store didn't
-  /// start: Settings shows no Pro section.
-  static const unavailable = ProStatus();
+  /// Before the store has started: nothing known yet (the gate holds).
+  static const unavailable = ProStatus(settled: false);
+
+  /// A status has been read from the store (live or its on-device cache).
+  /// The Pro gate treats an unknown status as locked.
+  final bool known;
+
+  /// The store's start has finished, whether purchases work here or not.
+  final bool settled;
 
   final bool available;
   final bool active;
@@ -97,11 +105,13 @@ class ProStatus {
     required String? managementUrl,
   }) {
     if (e == null || !e.isActive) {
-      return ProStatus(available: true, managementUrl: managementUrl);
+      return ProStatus(
+          available: true, known: true, managementUrl: managementUrl);
     }
     final expires = e.expires;
     return ProStatus(
       available: true,
+      known: true,
       active: true,
       plan: planOf(e.productId),
       expires: expires == null ? null : DateTime.tryParse(expires),
@@ -286,7 +296,12 @@ class ProNotifier extends Notifier<ProStatus> {
 
   Future<void> _start() async {
     final store = _store;
-    if (!await store.start()) return;
+    if (!await store.start()) {
+      // Purchases can't work here: settled, unavailable (no Pro section, and
+      // a gated build behaves as free).
+      state = const ProStatus();
+      return;
+    }
     state = const ProStatus(available: true);
     store.onChange((s) => state = s);
     try {
