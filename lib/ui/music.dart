@@ -159,6 +159,25 @@ void watchMusicScreen(WidgetRef ref) {
   });
 }
 
+/// On a TV music stays in the app: leaving it (Home, or Back to exit) pauses
+/// the music. Back to exit also destroys the TV's Flutter engine, and the
+/// native player then had no Dart left to stop it: the song played on in the
+/// background and under the next one after a relaunch (the Google TV,
+/// 2026-12-04). Phones keep playing (media session, lock screen, the car).
+final musicLeavesWithAppProvider = Provider<void>((ref) {
+  // A lasting "away", not a one-off pause: a track still loading when the
+  // app was hidden would otherwise start once it loaded (review).
+  void away(bool away) {
+    if (ref.read(tvProvider)) ref.read(musicEngineProvider).setAway(away);
+  }
+
+  final listener = AppLifecycleListener(
+    onHide: () => away(true),
+    onShow: () => away(false),
+  );
+  ref.onDispose(listener.dispose);
+});
+
 void _keepScreenOn(bool on) => keepScreenOn(on).catchError((Object e) {
       debugPrint('keep screen on ($on) failed: $e');
     });

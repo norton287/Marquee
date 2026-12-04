@@ -1716,6 +1716,69 @@ void main() {
       expect(second, greaterThan(first!));
     });
 
+    // The Google TV, 2026-12-04: leaving the app (Home, or Back to exit, which
+    // destroys the engine on TV) left the MP3 playing: the native player had
+    // no Dart left to stop it, and after a relaunch the old song played under
+    // the new one. On TV music stays in the app: hiding it pauses the music.
+    for (final tv in [true, false]) {
+      testWidgets('leaving the app: ${tv ? 'TV pauses music' : 'a phone keeps playing'}',
+          (tester) async {
+        final c = await openMusic(tester, size: const Size(1920, 1080), tv: tv);
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(ListTile).first);
+        await tester.pumpAndSettle();
+        expect(c.read(musicProvider).playing, isTrue);
+        for (final s in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(s);
+          await tester.pump();
+        }
+        expect(c.read(musicProvider).playing, !tv);
+        // Coming back doesn't start it again by itself.
+        for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive,
+            AppLifecycleState.resumed]) {
+          tester.binding.handleAppLifecycleStateChanged(s);
+          await tester.pump();
+        }
+        expect(c.read(musicProvider).playing, !tv);
+        expect(c.read(musicProvider).current, isNotNull); // still queued
+      });
+    }
+
+    testWidgets('TV: a song still loading when the app is hidden stays paused',
+        (tester) async {
+      final slow = SlowPlaybackDemo();
+      final c = await openMusic(tester,
+          size: const Size(1920, 1080), tv: true, backend: slow);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(ListTile).first);
+      await tester.pump();
+      // Hidden while the stream is still being looked up.
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden]) {
+        tester.binding.handleAppLifecycleStateChanged(s);
+        await tester.pump();
+      }
+      slow.release();
+      await tester.pumpAndSettle();
+      expect(c.read(musicProvider).playing, isFalse,
+          reason: 'it started playing in the background');
+      expect(c.read(musicProvider).current, isNotNull);
+      // Back in the app: still paused until asked; then it plays.
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        tester.binding.handleAppLifecycleStateChanged(s);
+        await tester.pump();
+      }
+      expect(c.read(musicProvider).playing, isFalse);
+      c.read(musicProvider.notifier).toggle();
+      await tester.pumpAndSettle();
+      expect(c.read(musicProvider).playing, isTrue);
+    });
+
     for (final tv in [true, false]) {
       testWidgets('music keeps the screen on while it plays: ${tv ? 'TV' : 'not on a phone or desktop'}',
           (tester) async {
@@ -7648,4 +7711,19 @@ class FakeProStore implements ProStore {
 
   @override
   Future<void> manage() async => calls.add('manage');
+}
+
+/// Its stream lookups wait until [release] (a track still loading).
+class SlowPlaybackDemo extends DemoBackend {
+  SlowPlaybackDemo() : super(demoServer);
+  final _gate = Completer<void>();
+  void release() {
+    if (!_gate.isCompleted) _gate.complete();
+  }
+
+  @override
+  Future<PlaybackSource> playback(MediaItem item, PlaybackRequest request) async {
+    await _gate.future;
+    return super.playback(item, request);
+  }
 }

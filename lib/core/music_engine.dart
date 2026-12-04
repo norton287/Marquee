@@ -129,8 +129,19 @@ class MusicEngine {
     if (hold) pause();
   }
 
+  /// The app is hidden on a TV (see [setAway]).
+  bool _away = false;
+
+  /// On a TV music stays in the app: while it's hidden nothing may start
+  /// the music, including a track that was still loading when it left
+  /// (review, 2026-12-04). Going away pauses; coming back resumes nothing.
+  void setAway(bool away) {
+    _away = away;
+    if (away) pause();
+  }
+
   Future<bool> _mayPlay() async {
-    if (_held) return false;
+    if (_held || _away) return false;
     return await beforePlay?.call() ?? true;
   }
 

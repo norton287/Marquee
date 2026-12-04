@@ -16,6 +16,7 @@ class MarqueeApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final router = ref.watch(routerProvider);
     watchMusicScreen(ref);
+    ref.watch(musicLeavesWithAppProvider);
     final tv = ref.watch(tvProvider);
     final trueBlack = ref.watch(settingsProvider.select((s) => s.trueBlack));
     return MaterialApp.router(
