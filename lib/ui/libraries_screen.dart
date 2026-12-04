@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../core/models.dart';
 import '../core/pro_gate.dart';
 import '../core/providers.dart';
+import 'pro_widgets.dart';
 import 'nav.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -65,8 +66,7 @@ class _LockedServerSection extends StatelessWidget {
         SectionTitle(server.name),
         Padding(
           padding: EdgeInsets.fromLTRB(l.gutter, 10, l.gutter, 0),
-          child: const Text('Marquee Pro needed',
-              style: TextStyle(color: Palette.muted)),
+          child: ProNeededCard(serverName: server.name),
         ),
       ],
     );

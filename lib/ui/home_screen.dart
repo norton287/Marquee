@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/models.dart';
 import '../core/pro_gate.dart';
 import '../core/providers.dart';
+import 'pro_widgets.dart';
 import 'add_server_screen.dart';
 import 'nav.dart';
 import 'shell.dart';
@@ -17,6 +18,7 @@ class HomeScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     // Locked servers (Marquee Pro gate) have no rows of their own.
     final servers = ref.watch(unlockedServersProvider);
+    final locked = ref.watch(lockedServersProvider);
     final resume = ref.watch(continueWatchingProvider);
     final nextUp = ref.watch(nextUpProvider);
     final l = AppLayout.of(context);
@@ -36,6 +38,18 @@ class HomeScreen extends ConsumerWidget {
         onRefresh: refresh,
         child: CustomScrollView(
           slivers: [
+            // Every saved server locked (Marquee Pro gate) and no demo:
+            // say so instead of empty rows.
+            if (servers.isEmpty && locked.isNotEmpty)
+              SliverToBoxAdapter(
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(l.gutter, 20, l.gutter, 0),
+                    child: const ProNeededCard(offerDemo: true),
+                  ),
+                ),
+              ),
             SliverToBoxAdapter(
               child: _Hero(
                 item: resume.value?.firstOrNull,

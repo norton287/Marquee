@@ -35,6 +35,7 @@ import 'package:marquee/ui/libraries_screen.dart';
 import 'package:marquee/ui/library_screen.dart';
 import 'package:marquee/ui/manage.dart';
 import 'package:marquee/ui/music.dart';
+import 'package:marquee/ui/nav.dart';
 import 'package:marquee/ui/phone_input.dart';
 import 'package:marquee/ui/player/player_widgets.dart';
 import 'package:marquee/ui/player/up_next.dart';
@@ -2499,6 +2500,46 @@ void main() {
       }
       expect(error, isA<ProLocked>());
       expect(friendlyError(error!), 'Marquee Pro needed for this server.');
+    });
+
+    testWidgets('Home with only locked servers offers Pro and the demo',
+        (tester) async {
+      final c = await gated(tester, FakeProStore(status: knownFree), demo: false);
+      expect(find.text('Marquee Pro needed'), findsOneWidget);
+      expect(find.text('Resubscribe'), findsOneWidget);
+      await tester.tap(find.text('Look around with the demo library'));
+      await tester.pumpAndSettle();
+      expect(c.read(serversProvider).map((s) => s.id), contains(demoServer.id));
+      expect(c.read(backendsProvider).keys, [demoServer.id]);
+      expect(find.text('Look around with the demo library'), findsNothing);
+    });
+
+    testWidgets('a link to a locked item shows Marquee Pro needed',
+        (tester) async {
+      final c = await gated(tester, FakeProStore(status: knownFree));
+      c.read(routerProvider).go('/home/item?s=plex1&id=1&k=movie');
+      await tester.pumpAndSettle();
+      expect(find.text('Marquee Pro needed for this server.'), findsOneWidget);
+      expect(find.textContaining('removed'), findsNothing);
+    });
+
+    testWidgets('TV: the Pro card is reachable by keys', (tester) async {
+      await gated(tester, FakeProStore(status: knownFree), tv: true, demo: false);
+      String? focusedText() {
+        final ctx = FocusManager.instance.primaryFocus?.context;
+        String? t;
+        void walk(Element e) {
+          if (t == null && e.widget is Text) t = (e.widget as Text).data;
+          e.visitChildren(walk);
+        }
+        if (ctx is Element) ctx.visitChildren(walk);
+        return t;
+      }
+      for (var i = 0; i < 6 && focusedText() != 'Resubscribe'; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      expect(focusedText(), 'Resubscribe');
     });
   });
 
