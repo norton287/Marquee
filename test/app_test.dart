@@ -41,20 +41,26 @@ import 'package:marquee/ui/player/up_next.dart';
 import 'package:marquee/ui/shell.dart';
 import 'package:marquee/ui/widgets.dart';
 
-Future<AppStorage> _storage({bool demo = true}) async {
+Future<AppStorage> _storage(
+    {bool demo = true, List<ServerConfig> extra = const []}) async {
   final storage = AppStorage(MemoryStore());
   await storage.load();
-  if (demo) await storage.saveServers(const [demoServer]);
+  if (demo || extra.isNotEmpty) {
+    await storage.saveServers([if (demo) demoServer, ...extra]);
+  }
   return storage;
 }
 
 Future<void> _pump(WidgetTester tester, Size size,
-    {bool tv = false, bool demo = true, List<Override> overrides = const []}) async {
+    {bool tv = false,
+    bool demo = true,
+    List<ServerConfig> servers = const [],
+    List<Override> overrides = const []}) async {
   Artwork.network = false;
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final storage = await _storage(demo: demo);
+  final storage = await _storage(demo: demo, extra: servers);
   await tester.pumpWidget(ProviderScope(
     overrides: [
       storageProvider.overrideWithValue(storage),
@@ -2409,6 +2415,90 @@ void main() {
           available: true, known: true, active: true, plan: ProPlan.monthly,
           expires: now.subtract(const Duration(hours: 1)));
       expect(proTimeLeft(past, now), Duration.zero);
+    });
+
+    const plex = ServerConfig(
+        id: 'plex1', kind: ServerKind.plex, name: 'Basement Plex',
+        baseUrl: 'http://192.168.1.50:32400', token: 'tok', accountToken: 'acct');
+
+    Future<ProviderContainer> gated(WidgetTester tester, FakeProStore store,
+        {bool tv = false, bool demo = true}) async {
+      await _pump(tester, tv ? const Size(1920, 1080) : const Size(390, 844),
+          tv: tv, demo: demo, servers: const [plex], overrides: [
+        proStoreProvider.overrideWithValue(store),
+        proGatedProvider.overrideWithValue(true),
+        trackPlayerFactoryProvider.overrideWithValue(FakeTrackPlayer.new),
+      ]);
+      return ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
+    }
+
+    testWidgets('locked: only the demo library connects', (tester) async {
+      final c = await gated(tester, FakeProStore(status: knownFree));
+      expect(c.read(backendsProvider).keys, [demoServer.id]);
+      expect(c.read(lockedServersProvider).map((s) => s.id), ['plex1']);
+      expect(c.read(unlockedServersProvider).map((s) => s.id), [demoServer.id]);
+      await tester.tap(find.text('Libraries').last);
+      await tester.pumpAndSettle();
+      // Below the demo library's shelves (the list builds lazily).
+      await tester.scrollUntilVisible(find.text('Basement Plex'), 300,
+          scrollable: find
+              .descendant(
+                  of: find.byType(LibrariesScreen),
+                  matching: find.byType(Scrollable))
+              .first);
+      expect(find.text('Basement Plex'), findsOneWidget);
+      expect(find.textContaining('Marquee Pro needed'), findsWidgets);
+    });
+
+    testWidgets('unlocking connects saved servers without re-entry',
+        (tester) async {
+      final store = FakeProStore(status: knownFree);
+      final c = await gated(tester, store);
+      expect(c.read(backendsProvider).containsKey('plex1'), isFalse);
+      store.push(activeYearly);
+      await tester.pumpAndSettle();
+      expect(c.read(backendsProvider).containsKey('plex1'), isTrue);
+      expect(c.read(serversProvider).firstWhere((s) => s.id == 'plex1').token,
+          'tok');
+    });
+
+    testWidgets('start-up never connects a locked server', (tester) async {
+      final store = FakeProStore(status: knownFree)..startGate = Completer();
+      final c = await gated(tester, store);
+      // The store hasn't answered yet: held, only the demo.
+      expect(c.read(proSettledProvider), isFalse);
+      expect(c.read(backendsProvider).keys, [demoServer.id]);
+      store.startGate!.complete();
+      await tester.pumpAndSettle();
+      expect(c.read(backendsProvider).keys, [demoServer.id]);
+    });
+
+    testWidgets('a lapse stops music from a locked server', (tester) async {
+      final store = FakeProStore(status: activeYearly);
+      final c = await gated(tester, store);
+      expect(c.read(backendsProvider).containsKey('plex1'), isTrue);
+      const track = MediaItem(
+          serverId: 'plex1', id: 't1', kind: MediaKind.track, title: 'Song');
+      unawaited(c.read(musicProvider.notifier).playQueue(const [track], 0));
+      await tester.pumpAndSettle();
+      expect(c.read(musicProvider).current, isNotNull);
+      store.push(knownFree); // Pro ended
+      await tester.pumpAndSettle();
+      expect(c.read(musicProvider).current, isNull);
+    });
+
+    testWidgets('a locked server explains instead of failing', (tester) async {
+      final c = await gated(tester, FakeProStore(status: knownFree));
+      Object? error;
+      try {
+        c.read(itemProvider((serverId: 'plex1', id: '1', kind: MediaKind.movie)));
+        await c.read(itemProvider(
+            (serverId: 'plex1', id: '1', kind: MediaKind.movie)).future);
+      } catch (e) {
+        error = e;
+      }
+      expect(error, isA<ProLocked>());
+      expect(friendlyError(error!), 'Marquee Pro needed for this server.');
     });
   });
 
@@ -7784,8 +7874,14 @@ class FakeProStore implements ProStore {
   final calls = <String>[];
   void Function(ProStatus)? _listener;
 
+  /// Holds start() until completed (a slow store at app start).
+  Completer<void>? startGate;
+
   @override
-  Future<bool> start() async => available;
+  Future<bool> start() async {
+    await startGate?.future;
+    return available;
+  }
   @override
   Future<ProStatus> currentStatus() async {
     if (failStatus) throw const ProException('offline');

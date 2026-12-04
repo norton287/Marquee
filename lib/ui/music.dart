@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/music_engine.dart';
 
 export '../core/music_engine.dart' show MusicState;
+import '../core/pro_gate.dart';
 import '../core/providers.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -176,6 +177,18 @@ final musicLeavesWithAppProvider = Provider<void>((ref) {
     onShow: () => away(false),
   );
   ref.onDispose(listener.dispose);
+});
+
+/// Marquee Pro gate: when servers lock (Pro ended), music queued from them
+/// stops, like after a Plex profile switch (their streams must not go on).
+final musicProLockProvider = Provider<void>((ref) {
+  ref.listen<List<ServerConfig>>(lockedServersProvider, (_, locked) {
+    if (locked.isEmpty) return;
+    final ids = {for (final s in locked) s.id};
+    if (musicFromServers(ref.read(musicProvider).queue, ids)) {
+      ref.read(musicProvider.notifier).stop();
+    }
+  });
 });
 
 void _keepScreenOn(bool on) => keepScreenOn(on).catchError((Object e) {

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../core/models.dart';
+import '../core/pro_gate.dart';
 import '../core/providers.dart';
 import 'nav.dart';
 import 'theme.dart';
@@ -20,7 +21,8 @@ class LibrariesScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final servers = ref.watch(serversProvider);
+    final servers = ref.watch(unlockedServersProvider);
+    final locked = ref.watch(lockedServersProvider);
     final l = AppLayout.of(context);
     return Scaffold(
       body: SafeArea(
@@ -40,10 +42,33 @@ class LibrariesScreen extends ConsumerWidget {
                     style: Theme.of(context).textTheme.headlineMedium),
               ),
               for (final s in servers) _ServerSection(server: s),
+              for (final s in locked) _LockedServerSection(server: s),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// A server locked by the Marquee Pro gate: its name and why it's closed.
+class _LockedServerSection extends StatelessWidget {
+  const _LockedServerSection({required this.server});
+  final ServerConfig server;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLayout.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SectionTitle(server.name),
+        Padding(
+          padding: EdgeInsets.fromLTRB(l.gutter, 10, l.gutter, 0),
+          child: const Text('Marquee Pro needed',
+              style: TextStyle(color: Palette.muted)),
+        ),
+      ],
     );
   }
 }

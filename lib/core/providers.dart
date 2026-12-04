@@ -7,6 +7,7 @@ import 'car_log.dart';
 import 'demo.dart';
 import 'jellyfin.dart';
 import 'models.dart';
+import 'pro_gate.dart';
 import 'plex.dart';
 import 'seerr.dart';
 import 'storage.dart';
@@ -191,9 +192,13 @@ final backendsProvider = Provider<Map<String, MediaBackend>>((ref) {
   // Only rebuilds when the hidden set itself changes (copyWith keeps the
   // same map otherwise), and every shelf then refetches without it.
   final hidden = ref.watch(settingsProvider.select((s) => s.hiddenLibraries));
+  // Marquee Pro gate (gated builds): while locked only the demo library gets
+  // a connection; other servers stay saved (see lockedServersProvider).
+  final open = ref.watch(proGateProvider) == ProGate.open;
   final map = {
     for (final s in ref.watch(serversProvider))
-      s.id: createBackend(s)..hiddenLibraries = hidden[s.id] ?? const {},
+      if (open || s.kind == ServerKind.demo)
+        s.id: createBackend(s)..hiddenLibraries = hidden[s.id] ?? const {},
   };
   ref.onDispose(() {
     for (final b in map.values) {
@@ -206,7 +211,12 @@ final backendsProvider = Provider<Map<String, MediaBackend>>((ref) {
 extension BackendLookup on Ref {
   MediaBackend backend(String serverId) {
     final b = watch(backendsProvider)[serverId];
-    if (b == null) throw StateError('That server was removed');
+    if (b == null) {
+      if (read(serversProvider).any((s) => s.id == serverId)) {
+        throw const ProLocked();
+      }
+      throw StateError('That server was removed');
+    }
     return b;
   }
 }

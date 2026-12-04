@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/backend.dart';
 import '../core/models.dart';
+import '../core/pro_gate.dart';
 import '../core/providers.dart';
 import 'nav.dart';
 import 'theme.dart';
@@ -745,6 +746,7 @@ String friendlyError(Object error) {
       _ => 'Can\'t reach the server. Check that it is on and that this device is on the right network.',
     };
   }
+  if (error is ProLocked) return error.toString();
   if (error is StateError) return error.message;
   if (error is FormatException) return error.message;
   return '$error';

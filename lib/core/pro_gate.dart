@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'models.dart';
 import 'pro.dart';
+import 'providers.dart';
 
 /// Marquee Pro gating (branch pro-gating, 2026-12-04; spec
 /// docs/superpowers/specs/2026-12-04-pro-gating-design.md): on gated builds
@@ -42,4 +44,33 @@ Duration? proTimeLeft(ProStatus s, DateTime now) {
   if (!proWillEnd(s) || end == null) return null;
   final left = end.difference(now);
   return left.isNegative ? Duration.zero : left;
+}
+
+/// Saved servers that have a live connection now (all of them unless the
+/// gate is locked, then only the demo library). Home and Libraries build
+/// their per-server sections from this.
+final unlockedServersProvider = Provider<List<ServerConfig>>((ref) {
+  final live = ref.watch(backendsProvider);
+  return [
+    for (final s in ref.watch(serversProvider))
+      if (live.containsKey(s.id)) s,
+  ];
+});
+
+/// Saved servers locked by the gate: kept (sign-ins and all), no
+/// connection until Pro is active again.
+final lockedServersProvider = Provider<List<ServerConfig>>((ref) {
+  final live = ref.watch(backendsProvider);
+  return [
+    for (final s in ref.watch(serversProvider))
+      if (!live.containsKey(s.id)) s,
+  ];
+});
+
+/// A saved server that the Pro gate has locked (instead of "That server was
+/// removed").
+class ProLocked implements Exception {
+  const ProLocked();
+  @override
+  String toString() => 'Marquee Pro needed for this server.';
 }

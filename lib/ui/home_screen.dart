@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/models.dart';
+import '../core/pro_gate.dart';
 import '../core/providers.dart';
 import 'add_server_screen.dart';
 import 'nav.dart';
@@ -14,7 +15,8 @@ class HomeScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final servers = ref.watch(serversProvider);
+    // Locked servers (Marquee Pro gate) have no rows of their own.
+    final servers = ref.watch(unlockedServersProvider);
     final resume = ref.watch(continueWatchingProvider);
     final nextUp = ref.watch(nextUpProvider);
     final l = AppLayout.of(context);
