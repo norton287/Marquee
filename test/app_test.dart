@@ -32,6 +32,8 @@ import 'package:marquee/core/voice_search.dart';
 import 'package:marquee/ui/add_server_screen.dart';
 import 'package:marquee/ui/home_screen.dart';
 import 'package:marquee/ui/libraries_screen.dart';
+import 'package:marquee/ui/letter_column.dart';
+import 'package:marquee/ui/theme.dart' show Palette;
 import 'package:marquee/ui/library_screen.dart';
 import 'package:marquee/ui/manage.dart';
 import 'package:marquee/ui/music.dart';
@@ -1528,6 +1530,108 @@ void main() {
     expect(grid.position.maxScrollExtent, greaterThan(0));
   });
 
+
+  group('Letter column', () {
+    late List<String> jumps;
+    late int leaves;
+    setUp(() {
+      jumps = [];
+      leaves = 0;
+    });
+    Future<void> pumpColumn(WidgetTester tester,
+        {String current = 'M', Set<String>? lit, double height = 600, bool button = false}) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (button)
+                TextButton(onPressed: () {}, child: const Text('Card')),
+              const Spacer(),
+              SizedBox(
+                width: 32,
+                height: height,
+                child: LetterColumn(
+                  current: current,
+                  lit: lit ?? letterKeys.toSet(),
+                  onJump: jumps.add,
+                  onLeave: () => leaves++,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ));
+    }
+
+    String? focusedLetter() {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      if (ctx == null) return null;
+      final texts = find.descendant(
+          of: find.byElementPredicate((e) => e == ctx), matching: find.byType(Text));
+      return texts.evaluate().isEmpty
+          ? null
+          : (texts.evaluate().first.widget as Text).data;
+    }
+
+    testWidgets('27 letters; the current one stands out, empty ones are dim', (tester) async {
+      await pumpColumn(tester, lit: letterKeys.toSet()..remove('Q'));
+      for (final l in letterKeys) {
+        expect(find.text(l), findsOneWidget);
+      }
+      Color colorOf(String l) => tester.widget<Text>(find.text(l)).style!.color!;
+      expect(colorOf('M'), Palette.accent);
+      expect(colorOf('Q').a, lessThan(colorOf('R').a));
+    });
+
+    testWidgets('remote: Right lands on the current letter; Up/Down skip dim ones; OK jumps; Left leaves',
+        (tester) async {
+      await pumpColumn(tester, lit: letterKeys.toSet()..remove('N'), button: true);
+      Focus.of(tester.element(find.text('Card'))).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(focusedLetter(), 'M');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(focusedLetter(), 'O');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(focusedLetter(), 'M');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(jumps, ['O']);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(leaves, 1);
+    });
+
+    testWidgets('touch: tap jumps; a drag jumps once per letter, not to dim ones', (tester) async {
+      await pumpColumn(tester, lit: letterKeys.toSet()..remove('C'));
+      await tester.tap(find.text('R'));
+      expect(jumps, ['R']);
+      jumps.clear();
+      final from = tester.getCenter(find.text('A'));
+      final to = tester.getCenter(find.text('D'));
+      final g = await tester.startGesture(from);
+      for (var i = 1; i <= 12; i++) {
+        await g.moveTo(Offset.lerp(from, to, i / 12)!);
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(jumps.last, 'D');
+      expect(jumps.toSet().length, jumps.length);
+      expect(jumps, isNot(contains('C')));
+    });
+
+    testWidgets('fits a short screen', (tester) async {
+      await pumpColumn(tester, height: 300);
+      expect(tester.takeException(), isNull);
+    });
+  });
 
   group('Library paging', () {
     Future<(ProviderContainer, BigMusicDemo)> openBig(WidgetTester tester,
