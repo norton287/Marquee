@@ -163,7 +163,8 @@ class JellyfinBackend extends MediaBackend {
       {'Authorization': ClientInfo.jellyfinAuth(config.token)};
 
   static const _listFields =
-      'PrimaryImageAspectRatio,ChildCount,ProviderIds,Width,Height,DateCreated';
+      'PrimaryImageAspectRatio,ChildCount,ProviderIds,Width,Height,DateCreated,'
+      'SortName';
   static const _detailFields =
       'Overview,Genres,People,Chapters,MediaSources,MediaStreams,ProviderIds,'
       'ChildCount,Taglines,Studios,DateCreated,Width,Height';
@@ -302,6 +303,7 @@ class JellyfinBackend extends MediaBackend {
       childCount: asInt(m['ChildCount']) ?? asInt(m['RecursiveItemCount']),
       playlistEntryId: m['PlaylistItemId'] as String?,
       sortTitle: m['ForcedSortName'] as String?,
+      sortName: m['SortName'] as String?,
       poster: poster,
       thumb: thumb,
       backdrop: backdrop,

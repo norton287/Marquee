@@ -349,6 +349,7 @@ class MediaItem {
     this.libraryId,
     this.playlistEntryId,
     this.sortTitle,
+    this.sortName,
     this.smart = false,
   });
 
@@ -413,6 +414,10 @@ class MediaItem {
   /// The title the server sorts by when it differs from [title] (Plex
   /// `titleSort`, Jellyfin `ForcedSortName`); null when it's the title.
   final String? sortTitle;
+
+  /// The name the server actually sorts lists by (Plex `titleSort`,
+  /// Jellyfin's computed `SortName`, often lower-case), for the A–Z column.
+  final String? sortName;
 
   /// A smart playlist, filled by a rule; items can't be removed by hand.
   final bool smart;
@@ -501,6 +506,7 @@ class MediaItem {
         libraryId: libraryId,
         playlistEntryId: playlistEntryId ?? this.playlistEntryId,
         sortTitle: sortTitle,
+        sortName: sortName,
         smart: smart,
       );
 }

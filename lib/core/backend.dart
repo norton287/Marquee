@@ -147,6 +147,9 @@ abstract class MediaBackend {
     return letter == '#' ? !az : c == letter;
   }
 
+  /// [upper] (one capital) without its accent: 'É' → 'E'.
+  static String foldAccent(String upper) => _unaccented[upper] ?? upper;
+
   /// Accented capitals → their base letter ("Ääripäät" is under A).
   static final Map<String, String> _unaccented = {
     for (final e in _accents.entries)

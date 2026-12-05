@@ -345,6 +345,7 @@ class PlexBackend extends MediaBackend {
       childCount: asInt(m['childCount']) ?? leaf,
       playlistEntryId: m['playlistItemID']?.toString(),
       sortTitle: m['titleSort'] as String?,
+      sortName: m['titleSort'] as String?,
       smart: asBool(m['smart']),
       poster: poster,
       thumb: thumb,
