@@ -204,9 +204,11 @@ void main() {
       await pages.ensure(70);
       expect(pages.pageError, isNotNull);
       pages.want(70);
+      await pumpEventQueue();
       expect(calls.where((c) => c.$1 == 60).length, 1);
       pages.retryFailed();
       pages.want(70);
+      await pumpEventQueue();
       expect(calls.where((c) => c.$1 == 60).length, 2);
     });
 
