@@ -5,6 +5,7 @@ import '../core/models.dart';
 import '../core/providers.dart';
 import '../core/storage.dart';
 import 'libraries_screen.dart';
+import 'library_pages.dart';
 import 'music.dart';
 import 'nav.dart';
 import 'phone_input.dart';
@@ -28,9 +29,14 @@ class LibraryScreen extends ConsumerStatefulWidget {
 }
 
 class _LibraryScreenState extends ConsumerState<LibraryScreen> {
-  static const _pageSize = 60;
   final _scroll = ScrollController();
-  final _items = <MediaItem>[];
+
+  /// The paged tabs' list, full length; pages load as they come into view.
+  final _pages = LibraryPages();
+  Object? _shownPageError;
+
+  /// Where the list's rows are (from its last layout).
+  ListGeometry? _geometry;
   /// Where a tab's sort and filters are saved: Tracks keeps its own (song
   /// filters differ from album filters on the server).
   String _savedKeyFor(_Tab t) =>
@@ -48,25 +54,38 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   /// The tab the user picked; until then, the library kind decides.
   _Tab? _picked;
   Library? _library;
-  int _total = 0;
-  bool _loading = false;
-  Object? _error;
+
+  /// The library itself couldn't be read.
+  Object? _libraryError;
   int _generation = 0;
 
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(() {
-      if (_scroll.position.extentAfter < 900) _loadMore();
-    });
+    _pages.addListener(_pagesChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _reload());
   }
 
   @override
   void dispose() {
+    _pages.dispose();
     _scroll.dispose();
     _filterButton.dispose();
     super.dispose();
+  }
+
+  void _pagesChanged() {
+    if (!mounted) return;
+    setState(() {});
+    // A later page failed: say why once (the places stay grey; scrolling
+    // tries again).
+    final e = _pages.pageError;
+    if (e != null && !identical(e, _shownPageError)) {
+      _shownPageError = e;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(friendlyError(e))));
+    }
   }
 
   _Tab _tabFor(LibraryKind? kind) =>
@@ -78,59 +97,39 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   bool get _paged =>
       _tab == _Tab.browse || _tab == _Tab.artists || _tab == _Tab.tracks;
 
-  bool get _done => _library != null && _items.length >= _total;
-
   Future<void> _reload() async {
-    _generation++;
-    setState(() {
-      _items.clear();
-      _total = 0;
-      _error = null;
-      _loading = false;
-    });
-    await _loadMore();
-  }
-
-  Future<void> _loadMore() async {
-    if (_loading || (_done && _items.isNotEmpty) || _error != null) return;
-    final gen = _generation;
-    setState(() => _loading = true);
+    final gen = ++_generation;
+    setState(() => _libraryError = null);
     try {
       final Library lib = _library ??
           await ref.read(libraryProvider(widget.libraryRef).future);
+      if (!mounted || gen != _generation) return;
       _library = lib;
-      // The other tabs come from providers; only the grid pages by hand.
+      // The other tabs come from providers; only the paged ones load here.
       if (!_paged) {
-        if (mounted) setState(() => _loading = false);
+        setState(() {});
         return;
       }
-      final page = await ref
-          .read(backendsProvider)[lib.serverId]!
-          .libraryItems(lib,
-              start: _items.length, limit: _pageSize, query: _query);
-      if (!mounted || gen != _generation) return;
-      setState(() {
-        _items.addAll(page.items);
-        // An empty page ends paging even if the server's total was off.
-        _total = page.items.isEmpty ? _items.length : page.total;
-        _loading = false;
-      });
-      // More pages load as the grid scrolls near its end; a grid that fits
-      // the screen (a maximized desktop window) can't scroll, so it would
-      // stop at the first page. Keep loading until it reaches past the end.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && gen == _generation && !_done && _scroll.hasClients &&
-            _scroll.position.extentAfter < 900) {
-          _loadMore();
-        }
-      });
+      final backend = ref.read(backendsProvider)[lib.serverId]!;
+      final query = _query;
+      await _pages.reset((start, limit) =>
+          backend.libraryItems(lib, start: start, limit: limit, query: query));
     } catch (e) {
       if (!mounted || gen != _generation) return;
-      setState(() {
-        _error = e;
-        _loading = false;
+      setState(() => _libraryError = e);
+    }
+  }
+
+  /// [index]'s item, asking for its page when it isn't loaded (after this
+  /// frame: the list is building).
+  MediaItem? _itemAt(int index) {
+    final item = _pages.at(index);
+    if (item == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _pages.want(index);
       });
     }
+    return item;
   }
 
   void _setQuery(LibraryQuery q) {
@@ -196,8 +195,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     _reload();
   }
 
-  /// Plays up to 200 random songs of the library, or (filtered) the songs
-  /// shown, shuffled.
+  /// Plays up to 200 random songs of the library, or (filtered) up to 500
+  /// of the songs shown, shuffled.
   Future<void> _shuffleSongs(Library lib) async {
     // Stays enabled (a disabled chip drops the remote's focus): repeat
     // presses are ignored while the songs are fetched.
@@ -206,11 +205,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final messenger = ScaffoldMessenger.of(context);
     try {
       final music = ref.read(musicProvider.notifier);
+      final backend = ref.read(backendsProvider)[lib.serverId]!;
       if (_query.filterCount > 0) {
-        if (_items.isNotEmpty) await music.playQueue([..._items]..shuffle(), 0);
+        final page = await backend.libraryItems(lib, limit: 500, query: _query);
+        if (page.items.isNotEmpty) {
+          await music.playQueue([...page.items]..shuffle(), 0);
+        }
         return;
       }
-      final songs = await ref.read(backendsProvider)[lib.serverId]!.randomTracks(lib);
+      final songs = await backend.randomTracks(lib);
       if (songs.isNotEmpty) await music.playQueue(songs, 0);
     } catch (e) {
       messenger
@@ -252,17 +255,23 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             padding: EdgeInsets.only(left: 8), child: BackOrHome()),
         title: Text(lib?.title ?? ''),
         actions: [
-          if (paged && _total > 0)
+          if (paged && _pages.total > 0)
             Center(
               child: Padding(
                 padding: const EdgeInsets.only(right: 16),
-                child: Text('$_total',
+                child: Text('${_pages.total}',
                     style: const TextStyle(color: Palette.muted)),
               ),
             ),
         ],
       ),
-      body: CustomScrollView(
+      // Pages that failed get another go once the list is scrolled.
+      body: NotificationListener<ScrollEndNotification>(
+        onNotification: (_) {
+          _pages.retryFailed();
+          return false;
+        },
+        child: CustomScrollView(
         controller: _scroll,
         slivers: [
           SliverToBoxAdapter(
@@ -375,12 +384,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               value: ref.watch(libraryFoldersProvider(widget.libraryRef)),
               empty: 'This library has no folders to browse',
             )
-          else if (_error != null && _items.isEmpty)
+          else if ((_libraryError ?? _pages.error) case final e?)
             SliverFillRemaining(
               hasScrollBody: false,
-              child: MessageView.error(_error!, onRetry: _reload),
+              child: MessageView.error(e, onRetry: _reload),
             )
-          else if (_items.isEmpty && !_loading && _library != null)
+          else if (_library == null || !_pages.started)
+            const SliverToBoxAdapter(
+              child: Padding(padding: EdgeInsets.all(24), child: Loading()),
+            )
+          else if (_pages.total == 0)
             SliverFillRemaining(
               hasScrollBody: false,
               child: _query.filterCount > 0 && filterable
@@ -402,21 +415,28 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           : null,
                     ),
             )
-          else ...[
-            if (tab == _Tab.tracks)
-              _SongList(
-                songs: _items,
-                autofocusFirst: l.tv,
-                onPlay: (song) => playItem(context, song, queue: _items),
-              )
-            else
-              MediaSliverGrid(items: _items, autofocusFirst: l.tv),
-            if (_loading)
-              const SliverToBoxAdapter(
-                child: Padding(padding: EdgeInsets.all(24), child: Loading()),
-              ),
-          ],
+          else if (tab == _Tab.tracks)
+            _SongList(
+              count: _pages.total,
+              itemAt: _itemAt,
+              autofocusFirst: l.tv,
+              onLayout: (g) => _geometry = g,
+              // The queue plays on through the loaded songs around it.
+              onPlay: (i) {
+                final (run, at) = _pages.runAround(i);
+                if (run.isNotEmpty) playItem(context, run[at], queue: run);
+              },
+            )
+          else
+            MediaSliverGrid(
+              count: _pages.total,
+              itemAt: _itemAt,
+              shape: kind == LibraryKind.music ? CardShape.square : CardShape.poster,
+              autofocusFirst: l.tv,
+              onLayout: (g) => _geometry = g,
+            ),
         ],
+        ),
       ),
     );
   }
@@ -815,12 +835,23 @@ class _FilterPanelState extends ConsumerState<_FilterPanel> {
 
 
 /// A music library's songs: one row each (album art, title, "artist ·
-/// album", length); selecting one plays the shown list from it.
+/// album", length), full length: rows not loaded yet are grey. Selecting
+/// one plays on from it.
 class _SongList extends StatelessWidget {
-  const _SongList({required this.songs, required this.onPlay, this.autofocusFirst = false});
-  final List<MediaItem> songs;
-  final ValueChanged<MediaItem> onPlay;
+  const _SongList({
+    required this.count,
+    required this.itemAt,
+    required this.onPlay,
+    this.autofocusFirst = false,
+    this.focusNodeFor,
+    this.onLayout,
+  });
+  final int count;
+  final MediaItem? Function(int index) itemAt;
+  final ValueChanged<int> onPlay;
   final bool autofocusFirst;
+  final FocusNode? Function(int index)? focusNodeFor;
+  final ValueChanged<ListGeometry>? onLayout;
 
   static String _length(Duration d) {
     final s = d.inSeconds;
@@ -830,43 +861,75 @@ class _SongList extends StatelessWidget {
         : '${s ~/ 60}:${two(s % 60)}';
   }
 
+  /// Every row the same height (a two-line tile at this text size), so a
+  /// row's place is known before it loads.
+  static double rowHeight(BuildContext context) {
+    final t = MediaQuery.textScalerOf(context);
+    final lines = t.scale(16) * 1.5 + t.scale(14) * 1.43 + 16;
+    return lines < 72 ? 72 : lines.ceilToDouble();
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppLayout.of(context);
+    final height = rowHeight(context);
     return SliverPadding(
       padding: EdgeInsets.fromLTRB(l.gutter - 16, 4, l.gutter - 16, 32),
-      sliver: SliverList.builder(
-        itemCount: songs.length,
-        itemBuilder: (context, i) {
-          final song = songs[i];
-          final by = [
-            song.grandparentTitle,
-            song.parentTitle,
-          ].whereType<String>().where((t) => t.isNotEmpty).join(' · ');
-          final length = song.duration;
-          final row = ListTile(
-            autofocus: autofocusFirst && i == 0,
-            leading: ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: SizedBox.square(
-                dimension: 44,
-                child: Artwork(
-                    image: song.poster, aspect: 1, icon: Icons.music_note, seed: song.title),
+      sliver: SliverLayoutBuilder(builder: (context, c) {
+        onLayout?.call(ListGeometry(
+            leading: c.precedingScrollExtent, columns: 1, rowExtent: height));
+        return SliverFixedExtentList.builder(
+          itemExtent: height,
+          itemCount: count,
+          itemBuilder: (context, i) {
+            final song = itemAt(i);
+            if (song == null) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Row(children: [
+                  SizedBox.square(
+                    dimension: 44,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Palette.surface,
+                        borderRadius: BorderRadius.all(Radius.circular(4)),
+                      ),
+                    ),
+                  ),
+                ]),
+              );
+            }
+            final by = [
+              song.grandparentTitle,
+              song.parentTitle,
+            ].whereType<String>().where((t) => t.isNotEmpty).join(' · ');
+            final length = song.duration;
+            final row = ListTile(
+              key: ValueKey(song.id),
+              autofocus: autofocusFirst && i == 0,
+              focusNode: focusNodeFor?.call(i),
+              leading: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: SizedBox.square(
+                  dimension: 44,
+                  child: Artwork(
+                      image: song.poster, aspect: 1, icon: Icons.music_note, seed: song.title),
+                ),
               ),
-            ),
-            title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: by.isEmpty
-                ? null
-                : Text(by, maxLines: 1, overflow: TextOverflow.ellipsis),
-            trailing: length == null || length == Duration.zero
-                ? null
-                : Text(_length(length), style: const TextStyle(color: Palette.muted)),
-            onTap: () => onPlay(song),
-            onLongPress: () => openItem(context, song),
-          );
-          return Row(children: [Expanded(child: row), SongDetailsButton(song: song)]);
-        },
-      ),
+              title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: by.isEmpty
+                  ? null
+                  : Text(by, maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: length == null || length == Duration.zero
+                  ? null
+                  : Text(_length(length), style: const TextStyle(color: Palette.muted)),
+              onTap: () => onPlay(i),
+              onLongPress: () => openItem(context, song),
+            );
+            return Row(children: [Expanded(child: row), SongDetailsButton(song: song)]);
+          },
+        );
+      }),
     );
   }
 }

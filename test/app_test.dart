@@ -1529,6 +1529,92 @@ void main() {
   });
 
 
+  group('Library paging', () {
+    Future<(ProviderContainer, BigMusicDemo)> openBig(WidgetTester tester,
+        {Size size = const Size(1440, 900), bool tv = false, BigMusicDemo? backend}) async {
+      final big = backend ?? BigMusicDemo();
+      await _pump(tester, size, tv: tv, overrides: [
+        trackPlayerFactoryProvider.overrideWithValue(() => FakeTrackPlayer()),
+        backendsProvider.overrideWithValue(<String, MediaBackend>{'demo': big}),
+      ]);
+      await tester.tap(find.text('Libraries').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Music').last);
+      await tester.pumpAndSettle();
+      return (ProviderScope.containerOf(tester.element(find.byType(MarqueeApp))), big);
+    }
+
+    ScrollPosition libraryScroll(WidgetTester tester) => tester
+        .state<ScrollableState>(find.descendant(
+            of: find.byType(LibraryScreen), matching: find.byType(Scrollable)).first)
+        .position;
+
+    testWidgets('a big library loads the pages in view, not the ones before', (tester) async {
+      final (_, big) = await openBig(tester);
+      expect(find.text('600'), findsOneWidget);
+      expect(big.calls.every((c) => c.$2 < 120), isTrue, reason: '${big.calls}');
+      final pos = libraryScroll(tester);
+      // The list is full length: its end is there before anything loads.
+      pos.jumpTo(pos.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(big.calls.any((c) => c.$2 == 540), isTrue);
+      expect(big.calls.where((c) => c.$2 >= 120 && c.$2 < 420), isEmpty,
+          reason: '${big.calls}');
+      expect(find.text('Z Album 599'), findsOneWidget);
+    });
+
+    testWidgets('a song plays on through the loaded songs around it', (tester) async {
+      final (c, _) = await openBig(tester);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(BigMusicDemo.titleAt(3).replaceFirst('Album', 'Song')));
+      await tester.pumpAndSettle();
+      final music = c.read(musicProvider);
+      expect(music.index, 3);
+      expect(music.queue.length, 60);
+    });
+
+    testWidgets('Shuffle with a filter plays up to 500 of the filtered songs', (tester) async {
+      final (c, big) = await openBig(tester);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ActionChip, 'Filter'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Genre'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rock'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      big.calls.clear();
+      await tester.tap(find.widgetWithText(ActionChip, 'Shuffle'));
+      await tester.pumpAndSettle();
+      expect(big.calls, [(LibraryView.tracks, 0, 500)]);
+      final queue = c.read(musicProvider).queue;
+      expect(queue.length, 300);
+      expect(queue.every((t) => t.genres.contains('Rock')), isTrue);
+    });
+
+    testWidgets('back from an album keeps the place and the loaded pages', (tester) async {
+      final (_, big) = await openBig(tester);
+      final pos = libraryScroll(tester);
+      pos.jumpTo(2000);
+      await tester.pumpAndSettle();
+      final firstPages = big.calls.where((c) => c.$2 == 0).length;
+      final card = find.descendant(of: find.byType(LibraryScreen),
+          matching: find.textContaining(' Album ')).hitTestable().first;
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(find.byType(LibraryScreen), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(libraryScroll(tester).pixels, 2000);
+      expect(big.calls.where((c) => c.$2 == 0).length, firstPages);
+    });
+  });
+
   group('Music Tracks tab', () {
     Future<ProviderContainer> openMusic(WidgetTester tester,
         {Size size = const Size(1440, 900), bool tv = false, MediaBackend? backend}) async {
@@ -7791,4 +7877,76 @@ class SlowPlaybackDemo extends DemoBackend {
     await _gate.future;
     return super.playback(item, request);
   }
+}
+
+/// A music library big enough to page: 600 albums and 600 songs (4 titled
+/// with digits first, then A–Z), recording every page asked for.
+class BigMusicDemo extends DemoBackend {
+  BigMusicDemo({this.exact = true, this.countError = 0}) : super(demoServer);
+  final bool exact;
+  final int countError;
+  final calls = <(LibraryView, int, int)>[];
+  Object? failPagesFrom;
+
+  static String titleAt(int i) => i < 4
+      ? '${1990 + i} Mix'
+      : '${letterKeys[1 + (i - 4) * 26 ~/ 596]} Album ${i.toString().padLeft(3, '0')}';
+
+  late final albums = [
+    for (var i = 0; i < 600; i++)
+      MediaItem(serverId: demoServer.id, id: 'ba$i', kind: MediaKind.album,
+          title: titleAt(i), grandparentTitle: 'Artist'),
+  ];
+  late final songs = [
+    for (var i = 0; i < 600; i++)
+      MediaItem(serverId: demoServer.id, id: 'bs$i', kind: MediaKind.track,
+          title: titleAt(i).replaceFirst('Album', 'Song'),
+          grandparentTitle: 'Artist', parentTitle: 'Album',
+          genres: i.isEven ? const ['Rock'] : const ['Jazz']),
+  ];
+
+  @override
+  Future<Paged> libraryItems(Library library,
+      {int start = 0, int limit = 60, LibraryQuery query = const LibraryQuery()}) async {
+    if (library.kind != LibraryKind.music || query.view == LibraryView.artists) {
+      return super.libraryItems(library, start: start, limit: limit, query: query);
+    }
+    calls.add((query.view, start, limit));
+    if (failPagesFrom != null && start >= (failPagesFrom as int)) {
+      throw const BackendException('Server unreachable');
+    }
+    var list = query.view == LibraryView.tracks ? songs : albums;
+    final genres = {...?query.filters['genre']?.map((v) => v.id)};
+    if (genres.isNotEmpty) list = list.where((i) => i.genres.any(genres.contains)).toList();
+    return Paged(list.skip(start).take(limit).toList(), list.length);
+  }
+
+  @override
+  Future<List<FilterCategory>> filterCategories(Library library,
+          {LibraryView view = LibraryView.items}) async =>
+      const [FilterCategory('genre', 'Genre')];
+
+  @override
+  Future<List<FilterValue>> filterValues(Library library, FilterCategory category,
+          {String? search}) async =>
+      const [FilterValue('Rock', 'Rock'), FilterValue('Jazz', 'Jazz')];
+
+  @override
+  bool exactCounts(Library library, LibraryQuery query) => exact;
+
+  @override
+  Future<int?> countBefore(Library library, String letter,
+      {LibraryQuery query = const LibraryQuery()}) async {
+    final n = await super.countBefore(library, letter, query: query);
+    return n == null ? null : (n + countError).clamp(0, 600);
+  }
+
+  @override
+  Future<MediaItem> item(String id, {MediaKind? kind}) async =>
+      [...albums, ...songs].where((i) => i.id == id).firstOrNull ??
+      await super.item(id, kind: kind);
+
+  @override
+  Future<List<MediaItem>> children(MediaItem parent) async =>
+      parent.id.startsWith('ba') ? const [] : super.children(parent);
 }
