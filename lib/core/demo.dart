@@ -279,7 +279,16 @@ class DemoBackend extends MediaBackend {
       },
       playlistEntryId: i.playlistEntryId,
       sortTitle: _sortTitles[i.id] ?? i.sortTitle,
+      sortName: _sortNameOf(i.title, _sortTitles[i.id] ?? i.sortTitle),
     );
+  }
+
+  /// What a server sorts by: the sort title, else the title without a
+  /// leading "The " (as Plex's own titleSort does).
+  static String? _sortNameOf(String title, String? sortTitle) {
+    if (sortTitle != null && sortTitle.trim().isNotEmpty) return sortTitle;
+    final t = title.trimLeft();
+    return t.length > 4 && t.toUpperCase().startsWith('THE ') ? t.substring(4) : null;
   }
 
   bool _gone(MediaItem i) =>
@@ -378,6 +387,7 @@ class DemoBackend extends MediaBackend {
           id: 'ar:$name',
           kind: MediaKind.artist,
           title: name,
+          sortName: _sortNameOf(name, null),
           poster: a.poster);
     }
     return byName.values.toList();
@@ -520,14 +530,10 @@ class DemoBackend extends MediaBackend {
 
   /// What a server sorts titles by: the sort title, else the title minus
   /// "The ", ignoring case.
-  static String _sortKey(MediaItem i) {
-    var t = (i.sortName ?? i.sortTitle ?? i.title).trimLeft();
-    if (i.sortName == null && i.sortTitle == null &&
-        t.length > 4 && t.toUpperCase().startsWith('THE ')) {
-      t = t.substring(4);
-    }
-    return t.toUpperCase();
-  }
+  static String _sortKey(MediaItem i) =>
+      (i.sortName ?? _sortNameOf(i.title, i.sortTitle) ?? i.title)
+          .trimLeft()
+          .toUpperCase();
 
   @override
   Future<int?> countBefore(Library library, String letter,

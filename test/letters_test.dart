@@ -31,7 +31,9 @@ void main() {
     });
 
     test("an item goes by the server's sort name", () {
-      expect(letterOf(_item('The Beatles')), 'B');
+      // No sort name: Plex sorts by the title as it is ("The Buggles" under
+      // T, checked on the owner's PMS 2026-12-05).
+      expect(letterOf(_item('The Buggles')), 'T');
       expect(letterOf(_item('The Beatles', sortName: 'beatles')), 'B');
       expect(letterOf(_item('The The', sortTitle: 'The')), 'T');
     });
@@ -94,11 +96,21 @@ void main() {
             '${letterKeys[1 + i * 26 ~/ 3000]}${i.toString().padLeft(4, '0')}',
         ];
 
-    test('a right estimate is confirmed by the window', () async {
+    test('a right estimate is confirmed with one small read', () async {
       use(big());
       final r = items.indexWhere((i) => i.title.startsWith('R'));
       expect(await find('R', r), r);
-      expect(reads, lessThanOrEqualTo(2));
+      expect(reads, 1);
+    });
+
+    test('an estimate one off (Plex albums) is still one read', () async {
+      use(big());
+      final r = items.indexWhere((i) => i.title.startsWith('R'));
+      expect(await find('R', r - 1), r);
+      expect(reads, 1);
+      reads = 0;
+      expect(await find('R', r + 1), r);
+      expect(reads, 1);
     });
 
     test('a wrong estimate falls back to a binary search', () async {
@@ -140,6 +152,22 @@ void main() {
       ]);
       expect(await find('R', 5 + 17 * 40), 5 + 17 * 40);
       expect(await find('R', null), 5 + 17 * 40);
+    });
+
+    test('a stray symbol-led title inside a letter doesn\'t win over the real start', () async {
+      use([
+        for (var i = 0; i < 50; i++) 'A$i',
+        'Æon Flux', // folds to nothing: '#', sorted among the A's
+        for (var i = 0; i < 50; i++) 'B$i',
+        for (var i = 0; i < 50; i++) 'C$i',
+      ]);
+      expect(await find('B', 51), 51);
+    });
+
+    test('an empty last letter ends the list without a search', () async {
+      use([for (var i = 0; i < 300; i++) 'A$i', for (var i = 0; i < 300; i++) 'Y$i']);
+      expect(await find('Z', 600), 600);
+      expect(reads, 1);
     });
 
     test('an empty letter gives where the next one starts', () async {
@@ -224,6 +252,21 @@ void main() {
       pages.want(70);
       await pumpEventQueue();
       expect(calls.where((c) => c.$1 == 60).length, 2);
+    });
+
+    test('read gives items across pages, loading only those pages', () async {
+      final pages = LibraryPages();
+      await pages.reset(loader(all));
+      final got = await pages.read(118, 4);
+      expect(got.map((i) => i.title), ['A118', 'A119', 'A120', 'A121']);
+      expect(calls, [(0, 60), (60, 60), (120, 60)]);
+      expect(await pages.read(248, 10), hasLength(2));
+    });
+
+    test('read fails when a page it needs fails (never shifts items)', () async {
+      final pages = LibraryPages();
+      await pages.reset(loader(all, failAt: 60));
+      await expectLater(pages.read(50, 20), throwsA(anything));
     });
 
     test('retryFailed tells the list to ask again', () async {

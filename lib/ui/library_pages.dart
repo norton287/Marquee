@@ -81,6 +81,28 @@ class LibraryPages extends ChangeNotifier {
     await (_loading[p] ?? _fetch(p));
   }
 
+  /// [count] items from [start] (fewer at the end of the list), loading
+  /// the pages they're on — the same pages the list shows, so a letter
+  /// search reads what a jump then displays.
+  Future<List<MediaItem>> read(int start, int count) async {
+    final end = (start + count).clamp(0, _total);
+    if (start < 0 || start >= end) return const [];
+    await Future.wait([
+      for (var p = start ~/ pageSize; p <= (end - 1) ~/ pageSize; p++)
+        ensure(p * pageSize),
+    ]);
+    // The list can have shrunk (it ended early); a page that failed must
+    // fail the read: leaving its items out would shift every later index.
+    final upTo = end.clamp(0, _total);
+    final items = <MediaItem>[];
+    for (var i = start; i < upTo; i++) {
+      final item = at(i);
+      if (item == null) throw _pageError ?? StateError('page of $i not loaded');
+      items.add(item);
+    }
+    return items;
+  }
+
   /// Failed pages may load again (after the user scrolls). The list is
   /// told, so grey places already on screen ask again.
   void retryFailed() {

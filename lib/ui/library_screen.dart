@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/backend.dart';
 import '../core/letters.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
@@ -47,6 +48,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   final _dimmed = <String>{};
   final _starts = <String, int>{};
   String _current = '#';
+
+  /// The server's "sorts before" count per letter, fetched with the list:
+  /// a jump starts from it instead of asking again.
+  Map<String, int>? _counts;
 
   /// Letters being looked for (pressed again: the same search), and the
   /// newest jump: only it may scroll and move focus.
@@ -137,6 +142,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       _dimmed.clear();
       _starts.clear();
       _finding.clear();
+      _counts = null;
       _current = '#';
       _jumpIndex = null;
     });
@@ -158,8 +164,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       // Which letters have anything (counted once per list). If that fails
       // the list still shows, with every letter offered.
       try {
+        final counts = await backend.letterCounts(lib, query: query);
+        if (!mounted || gen != _generation) return;
+        _counts = counts;
         final lit = await backend.lettersPresent(lib,
-            query: query, total: _pages.total);
+            query: query, total: _pages.total, counts: counts);
         if (mounted && gen == _generation) setState(() => _lit = lit);
       } catch (_) {}
     } catch (e) {
@@ -237,9 +246,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final query = _query, total = _pages.total;
     try {
       final start = _starts[letter] ??
-          await (_finding[letter] ??= backend
-              .letterStart(lib, letter, query: query, total: total)
-              .whenComplete(() {
+          await (_finding[letter] ??=
+              _findStart(backend, lib, letter, query, total).whenComplete(() {
             if (gen == _generation) _finding.remove(letter);
           }));
       if (!mounted || gen != _generation) return;
@@ -281,6 +289,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(friendlyError(e))));
     }
+  }
+
+  /// Where [letter] starts: from the count fetched with the list (else the
+  /// server's), confirmed by reading through the list's own pages — the
+  /// page it lands on is the one that's shown, so a jump is usually one
+  /// request (the owner found ~3 s on Tracks with four in a row).
+  Future<int> _findStart(MediaBackend backend, Library lib, String letter,
+      LibraryQuery query, int total) async {
+    final estimate = letter == '#'
+        ? 0
+        : (_counts?[letter] ??
+            await backend.countBefore(lib, letter, query: query));
+    return findLetterStart(letter,
+        total: total, estimate: estimate, read: _pages.read);
   }
 
   /// Left from the column: back to where the remote was in the list, or

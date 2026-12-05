@@ -23,13 +23,12 @@ String letterOfTitle(String title) {
 }
 
 /// The column letter of [item], by the name its server sorts on; without
-/// one, its title minus a leading "The ".
+/// one, its title as it is (Plex sorts an item with no `titleSort` by its
+/// plain title: "The Buggles" under T, checked on the owner's PMS).
 String letterOf(MediaItem item) {
   final sort = item.sortName ?? item.sortTitle;
-  if (sort != null && sort.trim().isNotEmpty) return letterOfTitle(sort);
-  final t = item.title.trimLeft();
   return letterOfTitle(
-      t.length > 4 && t.toUpperCase().startsWith('THE ') ? t.substring(4) : t);
+      sort != null && sort.trim().isNotEmpty ? sort : item.title);
 }
 
 /// Reads [count] items of a title-ordered list from [start].
@@ -64,6 +63,46 @@ Future<int> findLetterStart(
     }
   }
 
+  // Two neighbours read together tell the boundary without knowing where
+  // the '#' head ends: a '#' just before a lettered item is the head, a
+  // '#' just after one is the tail (after Z).
+  // Of several matches (a stray symbol-led title inside a letter makes a
+  // false one), the one nearest the estimate.
+  int? boundary() {
+    final found = <int>[];
+    for (final j in known.keys) {
+      final b = known[j]!, a = known[j - 1];
+      final lb = letterOf(b);
+      // The very first item: nothing before it.
+      if (j == 0 && lb != '#' && letterRank(lb, tail: false) >= target) {
+        found.add(0);
+      }
+      // The last item is still before the letter: it starts at the end.
+      if (j == total - 1 && lb != '#' && letterRank(lb, tail: false) < target) {
+        found.add(total);
+      }
+      if (a == null) continue;
+      final la = letterOf(a);
+      if (la == '#' && lb == '#') continue;
+      final ra = la == '#' ? 0 : letterRank(la, tail: false);
+      final rb = lb == '#' ? 27 : letterRank(lb, tail: false);
+      if (ra < target && target <= rb) found.add(j);
+    }
+    if (found.isEmpty) return null;
+    final near = estimate ?? 0;
+    found.sort((x, y) => (x - near).abs().compareTo((y - near).abs()));
+    return found.first;
+  }
+
+  // The estimate (or one off: Plex albums), then 60 either side; only then
+  // the full search.
+  if (estimate != null) {
+    await fetch((estimate - 2).clamp(0, total - 1), 5);
+    if (boundary() case final j?) return j;
+    await fetch((estimate - window).clamp(0, total - 1), window * 2 + 1);
+    if (boundary() case final j?) return j;
+  }
+
   // The '#' head ends at the first lettered item; '#' items after it are
   // the tail. Usually the first read finds it.
   var headEnd = 0;
@@ -96,11 +135,6 @@ Future<int> findLetterStart(
   }
 
   narrow();
-  if (lo < hi && estimate != null) {
-    final from = (estimate - window).clamp(0, total - 1);
-    await fetch(from, window * 2 + 1);
-    narrow();
-  }
   while (lo < hi) {
     final mid = (lo + hi) ~/ 2;
     if (!known.containsKey(mid)) {

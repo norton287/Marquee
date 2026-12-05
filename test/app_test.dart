@@ -1736,17 +1736,41 @@ void main() {
 
     testWidgets('changing the sort mid-jump drops the jump', (tester) async {
       final (_, big) = await openBig(tester);
-      big.countGate = Completer();
+      big.pageGate = Completer();
       await tester.tap(letter('R'));
       await tester.pump();
       await tester.tap(find.widgetWithText(ActionChip, 'Title'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Date added').last);
       await tester.pump();
-      big.countGate!.complete();
+      big.pageGate!.complete();
       await tester.pumpAndSettle();
       expect(libraryScroll(tester).pixels, 0);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a jump on Tracks asks for one page, nothing else', (tester) async {
+      final (_, big) = await openBig(tester);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+      await tester.pumpAndSettle();
+      big.calls.clear();
+      big.countCalls = 0;
+      await tester.tap(letter('R'));
+      await tester.pumpAndSettle();
+      expect(big.countCalls, 0);
+      expect(big.calls.where((c) => c.$3 != 60), isEmpty, reason: '${big.calls}');
+      // The page with the first R song (394), and the page ahead.
+      expect(big.calls.map((c) => c.$2).toSet(), {360, 420});
+      expect(find.text('R Song 394'), findsOneWidget);
+    });
+
+    testWidgets('album counts one off still land on the letter in one page', (tester) async {
+      final (_, big) = await openBig(tester, backend: BigMusicDemo(exact: false, countError: -1));
+      big.calls.clear();
+      await tester.tap(letter('R'));
+      await tester.pumpAndSettle();
+      expect(topRow(tester), contains('R Album 394'));
+      expect(big.calls.where((c) => c.$3 != 60), isEmpty, reason: '${big.calls}');
     });
 
     testWidgets("letters that can't be counted leave the list and offer every letter", (tester) async {
@@ -1758,13 +1782,13 @@ void main() {
 
     testWidgets('a jump that finishes under another page neither scrolls nor takes focus', (tester) async {
       final (_, big) = await openBig(tester);
-      big.countGate = Completer();
+      big.pageGate = Completer();
       await tester.tap(letter('R'));
       await tester.pump();
       await tester.tap(find.text(BigMusicDemo.titleAt(4)));
       await tester.pumpAndSettle();
       expect(find.byType(LibraryScreen), findsNothing);
-      big.countGate!.complete();
+      big.pageGate!.complete();
       await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();
@@ -8681,20 +8705,24 @@ class BigMusicDemo extends DemoBackend {
   /// No albums or songs under Q.
   final bool noQ;
 
-  /// Holds every count until completed (a jump in flight).
+  /// Holds every count until completed.
   Completer<void>? countGate;
+
+  /// Holds every page until completed (a jump in flight).
+  Completer<void>? pageGate;
 
   /// Holds one letter's counts until completed.
   final letterGates = <String, Completer<void>>{};
 
   /// Counting the letters fails.
   bool lettersFail = false;
+  int countCalls = 0;
 
   @override
-  Future<Set<String>> lettersPresent(Library library,
-      {required LibraryQuery query, required int total}) {
+  Future<Map<String, int>?> letterCounts(Library library,
+      {required LibraryQuery query}) {
     if (lettersFail) throw const BackendException('Server unreachable');
-    return super.lettersPresent(library, query: query, total: total);
+    return super.letterCounts(library, query: query);
   }
   final calls = <(LibraryView, int, int)>[];
   Object? failPagesFrom;
@@ -8723,6 +8751,7 @@ class BigMusicDemo extends DemoBackend {
       return super.libraryItems(library, start: start, limit: limit, query: query);
     }
     calls.add((query.view, start, limit));
+    await pageGate?.future;
     if (failPagesFrom != null && start >= (failPagesFrom as int)) {
       throw const BackendException('Server unreachable');
     }
@@ -8749,6 +8778,7 @@ class BigMusicDemo extends DemoBackend {
   @override
   Future<int?> countBefore(Library library, String letter,
       {LibraryQuery query = const LibraryQuery()}) async {
+    countCalls++;
     await countGate?.future;
     await letterGates[letter]?.future;
     final n = await super.countBefore(library, letter, query: query);

@@ -216,17 +216,32 @@ abstract class MediaBackend {
             .then((p) => p.items));
   }
 
+  /// The "sorts before" count of every letter A–Z (fetched together), or
+  /// null when the server can't count. Inexact ones (Plex albums) are still
+  /// good estimates for [findLetterStart].
+  Future<Map<String, int>?> letterCounts(Library library,
+      {required LibraryQuery query}) async {
+    final az = letterKeys.skip(1).toList();
+    final counts =
+        await Future.wait(az.map((l) => countBefore(library, l, query: query)));
+    if (counts.any((c) => c == null)) return null;
+    return {for (var i = 0; i < az.length; i++) az[i]: counts[i]!};
+  }
+
   /// The column letters with at least one item: every one when the counts
   /// can't be trusted (a letter that exists must never be greyed out).
+  /// [counts]: [letterCounts] already fetched.
   Future<Set<String>> lettersPresent(Library library,
-      {required LibraryQuery query, required int total}) async {
+      {required LibraryQuery query,
+      required int total,
+      Map<String, int>? counts}) async {
     final all = letterKeys.toSet();
     if (total <= 0) return {};
     if (!exactCounts(library, query)) return all;
     final az = letterKeys.skip(1).toList();
-    final counts =
-        await Future.wait(az.map((l) => countBefore(library, l, query: query)));
-    if (counts.any((c) => c == null)) return all;
+    final byLetter = counts ?? await letterCounts(library, query: query);
+    if (byLetter == null) return all;
+    final c = [for (final l in az) byLetter[l]!];
     Future<String?> letterAt(int i) async {
       if (i < 0 || i >= total) return null;
       final p = await libraryItems(library, start: i, limit: 1, query: query);
@@ -235,12 +250,12 @@ abstract class MediaBackend {
 
     final present = <String>{};
     // '#': a head before A, or other scripts sorted after Z.
-    if (counts.first! > 0 || await letterAt(total - 1) == '#') present.add('#');
+    if (c.first > 0 || await letterAt(total - 1) == '#') present.add('#');
     for (var i = 0; i < az.length - 1; i++) {
-      if (counts[i + 1]! > counts[i]!) present.add(az[i]);
+      if (c[i + 1] > c[i]) present.add(az[i]);
     }
     // Z's count can include the tail: look at what's there.
-    if (total > counts.last! && await letterAt(counts.last!) == 'Z') {
+    if (total > c.last && await letterAt(c.last) == 'Z') {
       present.add('Z');
     }
     return present;
