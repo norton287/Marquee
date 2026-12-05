@@ -7,9 +7,10 @@ import 'theme.dart';
 /// The A–Z column at a library list's right edge: '#', A–Z, the letter
 /// you're in highlighted, letters with nothing dimmed.
 ///
-/// Remote: only the [current] letter takes part in directional focus, so
-/// Right from the list lands on it; Up/Down move over lit letters, OK
-/// jumps, Left calls [onLeave]. Touch: tap a letter, or drag along the
+/// Remote: the column is one tall focus target (level with every row of
+/// the list, so Right from any row's end reaches it) that hands focus to
+/// the [current] letter; Up/Down move over lit letters, OK jumps, Left
+/// calls [onLeave]. Touch: tap a letter, or drag along the
 /// column (a jump per letter, throttled).
 class LetterColumn extends StatefulWidget {
   const LetterColumn({
@@ -32,6 +33,18 @@ class _LetterColumnState extends State<LetterColumn> {
   late final _nodes = [
     for (final l in letterKeys) FocusNode(debugLabel: 'letter $l'),
   ];
+  final _entry = FocusNode(debugLabel: 'letter column');
+
+  @override
+  void initState() {
+    super.initState();
+    _entry.addListener(() {
+      if (_entry.hasPrimaryFocus) {
+        _nodes[letterKeys.indexOf(widget.current).clamp(0, letterKeys.length - 1)]
+            .requestFocus();
+      }
+    });
+  }
 
   // Dragging: the last letter jumped to, when, and one waiting out the
   // throttle.
@@ -45,6 +58,7 @@ class _LetterColumnState extends State<LetterColumn> {
     for (final n in _nodes) {
       n.dispose();
     }
+    _entry.dispose();
     super.dispose();
   }
 
@@ -122,13 +136,16 @@ class _LetterColumnState extends State<LetterColumn> {
       onVerticalDragUpdate: (d) => _drag(d.localPosition.dy),
       onVerticalDragEnd: (_) => _dragEnd(),
       onVerticalDragCancel: _dragEnd,
-      child: Column(
+      child: Focus(
+        focusNode: _entry,
+        child: Column(
         children: [
           for (final (i, l) in letterKeys.indexed)
             Expanded(
               child: Focus(
                 focusNode: _nodes[i],
-                skipTraversal: l != widget.current,
+                // Reached through the column (_entry), not one by one.
+                skipTraversal: true,
                 onKeyEvent: (_, e) => _onKey(i, e),
                 child: ListenableBuilder(
                   listenable: _nodes[i],
@@ -142,6 +159,7 @@ class _LetterColumnState extends State<LetterColumn> {
               ),
             ),
         ],
+      ),
       ),
     );
   }

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/letters.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
 import '../core/storage.dart';
+import 'letter_column.dart';
 import 'libraries_screen.dart';
 import 'library_pages.dart';
 import 'music.dart';
@@ -37,6 +39,25 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   /// Where the list's rows are (from its last layout).
   ListGeometry? _geometry;
+
+  // The A–Z column. [_lit]: letters with items (null until counted: all
+  // offered). [_dimmed]: letters a jump found empty (servers whose counts
+  // are off). [_starts]: where each letter was found, until the list resets.
+  Set<String>? _lit;
+  final _dimmed = <String>{};
+  final _starts = <String, int>{};
+  String _current = '#';
+
+  /// The card or row a jump (or Left from the column) puts the remote's
+  /// focus on.
+  final _jumpFocus = FocusNode(debugLabel: 'letter jump target');
+  int? _jumpIndex;
+
+  /// The list's part of the focus tree (the column sits outside it), and
+  /// the last thing focused in it: where Left from the column goes back to.
+  final _listArea = FocusNode(
+      debugLabel: 'library list', canRequestFocus: false, skipTraversal: true);
+  FocusNode? _lastInList;
   /// Where a tab's sort and filters are saved: Tracks keeps its own (song
   /// filters differ from album filters on the server).
   String _savedKeyFor(_Tab t) =>
@@ -63,11 +84,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   void initState() {
     super.initState();
     _pages.addListener(_pagesChanged);
+    _scroll.addListener(_updateCurrent);
+    FocusManager.instance.addListener(_focusMoved);
     WidgetsBinding.instance.addPostFrameCallback((_) => _reload());
   }
 
   @override
   void dispose() {
+    FocusManager.instance.removeListener(_focusMoved);
+    _jumpFocus.dispose();
+    _listArea.dispose();
     _pages.dispose();
     _scroll.dispose();
     _filterButton.dispose();
@@ -77,6 +103,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   void _pagesChanged() {
     if (!mounted) return;
     setState(() {});
+    _updateCurrent();
     // A later page failed: say why once (the places stay grey; scrolling
     // tries again).
     final e = _pages.pageError;
@@ -99,7 +126,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   Future<void> _reload() async {
     final gen = ++_generation;
-    setState(() => _libraryError = null);
+    setState(() {
+      _libraryError = null;
+      _lit = null;
+      _dimmed.clear();
+      _starts.clear();
+      _current = '#';
+      _jumpIndex = null;
+    });
     try {
       final Library lib = _library ??
           await ref.read(libraryProvider(widget.libraryRef).future);
@@ -114,11 +148,130 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       final query = _query;
       await _pages.reset((start, limit) =>
           backend.libraryItems(lib, start: start, limit: limit, query: query));
+      if (!mounted || gen != _generation || !_lettersShown) return;
+      // Which letters have anything (counted once per list).
+      final lit = await backend.lettersPresent(lib,
+          query: query, total: _pages.total);
+      if (mounted && gen == _generation) setState(() => _lit = lit);
     } catch (e) {
       if (!mounted || gen != _generation) return;
       setState(() => _libraryError = e);
     }
   }
+
+  /// The A–Z column is for Title order, A to Z, with enough to jump over.
+  bool get _lettersShown =>
+      _paged &&
+      _query.sort == SortField.title &&
+      !_query.descending &&
+      _pages.started &&
+      _pages.error == null &&
+      _pages.total >= 60;
+
+  Set<String> get _litLetters =>
+      (_lit ?? letterKeys.toSet()).difference(_dimmed);
+
+  /// The letter of the row at the top, by its last item (a jump's row can
+  /// start with the letter before): from the item, or (not loaded yet)
+  /// from where the letters were found to start.
+  void _updateCurrent() {
+    final g = _geometry;
+    if (!mounted || g == null || !_scroll.hasClients || _pages.total == 0) return;
+    final top = (g.indexAt(_scroll.offset + 1) + g.columns - 1)
+        .clamp(0, _pages.total - 1);
+    final item = _pages.at(top);
+    String? letter;
+    if (item != null) {
+      letter = letterOf(item);
+    } else {
+      var best = -1;
+      for (final e in _starts.entries) {
+        if (e.value <= top && e.value > best) {
+          best = e.value;
+          letter = e.key;
+        }
+      }
+    }
+    if (letter != null && letter != _current) setState(() => _current = letter!);
+  }
+
+  void _layout(ListGeometry g) {
+    if (g == _geometry) return;
+    _geometry = g;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateCurrent());
+  }
+
+  void _focusMoved() {
+    final node = FocusManager.instance.primaryFocus;
+    if (node == null || node == _listArea) return;
+    for (FocusNode? n = node.parent; n != null; n = n.parent) {
+      if (n == _listArea) {
+        _lastInList = node;
+        return;
+      }
+    }
+  }
+
+  /// Shows [letter]'s first item at the top; on TV the remote's focus goes
+  /// to it. A letter found empty is dimmed (the jump lands on the next).
+  Future<void> _jump(String letter) async {
+    final lib = _library;
+    if (lib == null || _pages.total == 0) return;
+    final gen = _generation;
+    final backend = ref.read(backendsProvider)[lib.serverId]!;
+    final messenger = ScaffoldMessenger.of(context);
+    final tv = AppLayout.of(context).tv;
+    try {
+      final start = _starts[letter] ??
+          await backend.letterStart(lib, letter,
+              query: _query, total: _pages.total);
+      if (!mounted || gen != _generation) return;
+      _starts[letter] = start;
+      final at = start.clamp(0, _pages.total - 1);
+      await _pages.ensure(at);
+      if (!mounted || gen != _generation) return;
+      final item = _pages.at(at);
+      if (item == null) return; // the page failed (its snackbar says why)
+      final g = _geometry;
+      if (g != null && _scroll.hasClients) {
+        _scroll.jumpTo(g.offsetOf(at).clamp(0.0, _scroll.position.maxScrollExtent));
+      }
+      setState(() {
+        if (letter != '#' && letterOf(item) != letter) _dimmed.add(letter);
+        _current = letterOf(item);
+        _jumpIndex = at;
+      });
+      if (tv) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _jumpFocus.context != null) _jumpFocus.requestFocus();
+        });
+      }
+    } catch (e) {
+      if (!mounted || gen != _generation) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(friendlyError(e))));
+    }
+  }
+
+  /// Left from the column: back to where the remote was in the list, or
+  /// the top row's first item if that's gone.
+  void _leaveColumn() {
+    final last = _lastInList;
+    if (last != null && (last.context?.mounted ?? false)) {
+      last.requestFocus();
+      return;
+    }
+    final g = _geometry;
+    if (g == null || !_scroll.hasClients) return;
+    setState(() => _jumpIndex =
+        g.indexAt(_scroll.offset + 1).clamp(0, _pages.total - 1));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _jumpFocus.context != null) _jumpFocus.requestFocus();
+    });
+  }
+
+  FocusNode? _focusNodeFor(int index) => index == _jumpIndex ? _jumpFocus : null;
 
   /// [index]'s item, asking for its page when it isn't loaded (after this
   /// frame: the list is building).
@@ -265,8 +418,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             ),
         ],
       ),
+      body: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: Focus(
+      focusNode: _listArea,
       // Pages that failed get another go once the list is scrolled.
-      body: NotificationListener<ScrollEndNotification>(
+      child: NotificationListener<ScrollEndNotification>(
         onNotification: (_) {
           _pages.retryFailed();
           return false;
@@ -420,7 +578,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               count: _pages.total,
               itemAt: _itemAt,
               autofocusFirst: l.tv,
-              onLayout: (g) => _geometry = g,
+              focusNodeFor: _focusNodeFor,
+              onLayout: _layout,
               // The queue plays on through the loaded songs around it.
               onPlay: (i) {
                 final (run, at) = _pages.runAround(i);
@@ -433,10 +592,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               itemAt: _itemAt,
               shape: kind == LibraryKind.music ? CardShape.square : CardShape.poster,
               autofocusFirst: l.tv,
-              onLayout: (g) => _geometry = g,
+              focusNodeFor: _focusNodeFor,
+              onLayout: _layout,
             ),
         ],
         ),
+      ),
+          )),
+          if (_lettersShown)
+            Padding(
+              padding: EdgeInsets.fromLTRB(0, 8, l.tv ? 16 : 4, 8),
+              child: SizedBox(
+                width: l.tv ? 40 : 26,
+                child: LetterColumn(
+                  current: _current,
+                  lit: _litLetters,
+                  onJump: _jump,
+                  onLeave: _leaveColumn,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
