@@ -48,4 +48,84 @@ void main() {
       expect(a.sortTitle, isNull);
     });
   });
+
+  group('findLetterStart', () {
+    late List<MediaItem> items;
+    var reads = 0;
+    Future<List<MediaItem>> read(int s, int c) async {
+      reads++;
+      return items.skip(s).take(c).toList();
+    }
+    Future<int> find(String letter, int? estimate) => findLetterStart(letter,
+        total: items.length, estimate: estimate, read: read);
+    void use(List<String> titles) {
+      items = [for (final t in titles) _item(t)];
+      reads = 0;
+    }
+
+    test('a small list is answered from one read, whatever the estimate', () async {
+      use(['1999', 'A1', 'A2', 'B1', 'B2', 'C1']);
+      expect(await find('B', 3), 3);
+      expect(reads, 1);
+      expect(await find('B', 1), 3);
+      expect(await find('B', null), 3);
+    });
+
+    test('"#" is the top, without reading anything', () async {
+      use(['1999', 'A1']);
+      expect(await find('#', 0), 0);
+      expect(await find('#', null), 0);
+      expect(reads, 0);
+    });
+
+    // 3,016 titles: 16 digit ones, then ~116 per letter.
+    List<String> big() => [
+          for (var n = 0; n < 16; n++) '${1000 + n}',
+          for (var i = 0; i < 3000; i++)
+            '${letterKeys[1 + i * 26 ~/ 3000]}${i.toString().padLeft(4, '0')}',
+        ];
+
+    test('a right estimate is confirmed by the window', () async {
+      use(big());
+      final r = items.indexWhere((i) => i.title.startsWith('R'));
+      expect(await find('R', r), r);
+      expect(reads, lessThanOrEqualTo(2));
+    });
+
+    test('a wrong estimate falls back to a binary search', () async {
+      use(big());
+      final r = items.indexWhere((i) => i.title.startsWith('R'));
+      expect(await find('R', 0), r);
+      expect(reads, lessThanOrEqualTo(16));
+      reads = 0;
+      expect(await find('R', r + 700), r);
+      expect(reads, lessThanOrEqualTo(16));
+      reads = 0;
+      expect(await find('R', null), r);
+      expect(reads, lessThanOrEqualTo(16));
+    });
+
+    test('other scripts after Z stay after Z', () async {
+      use(['A1', 'B1', 'M1', 'Z1', 'Z2', '東京', '大阪']);
+      expect(await find('M', null), 2);
+      expect(await find('Z', null), 3);
+      use([
+        for (var i = 0; i < 400; i++) 'M$i',
+        for (var i = 0; i < 400; i++) '東京$i',
+      ]);
+      expect(await find('M', null), 0);
+      expect(await find('Z', 300), 400);
+    });
+
+    test('a letter whose probe lands in the tail first', () async {
+      use(['A1', for (var i = 0; i < 900; i++) '大阪$i']);
+      expect(await find('A', null), 0);
+      expect(await find('A', 500), 0);
+    });
+
+    test('an empty letter gives where the next one starts', () async {
+      use(['A1', 'B1', 'D1']);
+      expect(await find('C', null), 2);
+    });
+  });
 }
