@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import 'letters.dart';
 import 'models.dart';
 import 'network.dart';
 
@@ -147,6 +148,9 @@ abstract class MediaBackend {
     return letter == '#' ? !az : c == letter;
   }
 
+  /// [upper] (one capital) without its accent: 'É' → 'E'.
+  static String foldAccent(String upper) => _unaccented[upper] ?? upper;
+
   /// Accented capitals → their base letter ("Ääripäät" is under A).
   static final Map<String, String> _unaccented = {
     for (final e in _accents.entries)
@@ -187,6 +191,60 @@ abstract class MediaBackend {
     int limit = 60,
     LibraryQuery query = const LibraryQuery(),
   });
+
+  /// How many items of [library]'s title-ordered list ([query]'s view and
+  /// filters) sort before [letter]: where it starts, by the server's count.
+  /// Null when the server can't tell.
+  Future<int?> countBefore(Library library, String letter,
+          {LibraryQuery query = const LibraryQuery()}) async =>
+      null;
+
+  /// Whether [countBefore] is exact for this list (Plex's album counts
+  /// aren't).
+  bool exactCounts(Library library, LibraryQuery query) => true;
+
+  /// The index of [letter]'s first item in the title-ordered list ([total]
+  /// long); see [findLetterStart].
+  Future<int> letterStart(Library library, String letter,
+      {required LibraryQuery query, required int total}) async {
+    final estimate = await countBefore(library, letter, query: query);
+    return findLetterStart(letter,
+        total: total,
+        estimate: estimate,
+        read: (start, count) => libraryItems(library,
+                start: start, limit: count, query: query)
+            .then((p) => p.items));
+  }
+
+  /// The column letters with at least one item: every one when the counts
+  /// can't be trusted (a letter that exists must never be greyed out).
+  Future<Set<String>> lettersPresent(Library library,
+      {required LibraryQuery query, required int total}) async {
+    final all = letterKeys.toSet();
+    if (total <= 0) return {};
+    if (!exactCounts(library, query)) return all;
+    final az = letterKeys.skip(1).toList();
+    final counts =
+        await Future.wait(az.map((l) => countBefore(library, l, query: query)));
+    if (counts.any((c) => c == null)) return all;
+    Future<String?> letterAt(int i) async {
+      if (i < 0 || i >= total) return null;
+      final p = await libraryItems(library, start: i, limit: 1, query: query);
+      return p.items.isEmpty ? null : letterOf(p.items.first);
+    }
+
+    final present = <String>{};
+    // '#': a head before A, or other scripts sorted after Z.
+    if (counts.first! > 0 || await letterAt(total - 1) == '#') present.add('#');
+    for (var i = 0; i < az.length - 1; i++) {
+      if (counts[i + 1]! > counts[i]!) present.add(az[i]);
+    }
+    // Z's count can include the tail: look at what's there.
+    if (total > counts.last! && await letterAt(counts.last!) == 'Z') {
+      present.add('Z');
+    }
+    return present;
+  }
   Future<List<MediaItem>> collections(Library? library);
   Future<List<MediaItem>> playlists();
   Future<List<MediaItem>> folders(Library library);

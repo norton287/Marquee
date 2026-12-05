@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/letters.dart';
 import '../core/models.dart';
 import '../core/providers.dart';
 import '../core/storage.dart';
+import 'letter_column.dart';
 import 'libraries_screen.dart';
+import 'library_pages.dart';
 import 'music.dart';
 import 'nav.dart';
 import 'phone_input.dart';
@@ -28,9 +31,38 @@ class LibraryScreen extends ConsumerStatefulWidget {
 }
 
 class _LibraryScreenState extends ConsumerState<LibraryScreen> {
-  static const _pageSize = 60;
   final _scroll = ScrollController();
-  final _items = <MediaItem>[];
+
+  /// The paged tabs' list, full length; pages load as they come into view.
+  final _pages = LibraryPages();
+  Object? _shownPageError;
+
+  /// Where the list's rows are (from its last layout).
+  ListGeometry? _geometry;
+
+  // The A–Z column. [_lit]: letters with items (null until counted: all
+  // offered). [_dimmed]: letters a jump found empty (servers whose counts
+  // are off). [_starts]: where each letter was found, until the list resets.
+  Set<String>? _lit;
+  final _dimmed = <String>{};
+  final _starts = <String, int>{};
+  String _current = '#';
+
+  /// Letters being looked for (pressed again: the same search), and the
+  /// newest jump: only it may scroll and move focus.
+  final _finding = <String, Future<int>>{};
+  int _jumpSeq = 0;
+
+  /// The card or row a jump (or Left from the column) puts the remote's
+  /// focus on.
+  final _jumpFocus = FocusNode(debugLabel: 'letter jump target');
+  int? _jumpIndex;
+
+  /// The list's part of the focus tree (the column sits outside it), and
+  /// the last thing focused in it: where Left from the column goes back to.
+  final _listArea = FocusNode(
+      debugLabel: 'library list', canRequestFocus: false, skipTraversal: true);
+  FocusNode? _lastInList;
   /// Where a tab's sort and filters are saved: Tracks keeps its own (song
   /// filters differ from album filters on the server).
   String _savedKeyFor(_Tab t) =>
@@ -48,25 +80,44 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   /// The tab the user picked; until then, the library kind decides.
   _Tab? _picked;
   Library? _library;
-  int _total = 0;
-  bool _loading = false;
-  Object? _error;
+
+  /// The library itself couldn't be read.
+  Object? _libraryError;
   int _generation = 0;
 
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(() {
-      if (_scroll.position.extentAfter < 900) _loadMore();
-    });
+    _pages.addListener(_pagesChanged);
+    _scroll.addListener(_updateCurrent);
+    FocusManager.instance.addListener(_focusMoved);
     WidgetsBinding.instance.addPostFrameCallback((_) => _reload());
   }
 
   @override
   void dispose() {
+    FocusManager.instance.removeListener(_focusMoved);
+    _jumpFocus.dispose();
+    _listArea.dispose();
+    _pages.dispose();
     _scroll.dispose();
     _filterButton.dispose();
     super.dispose();
+  }
+
+  void _pagesChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _updateCurrent();
+    // A later page failed: say why once (the places stay grey; scrolling
+    // tries again).
+    final e = _pages.pageError;
+    if (e != null && !identical(e, _shownPageError)) {
+      _shownPageError = e;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(friendlyError(e))));
+    }
   }
 
   _Tab _tabFor(LibraryKind? kind) =>
@@ -78,59 +129,189 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   bool get _paged =>
       _tab == _Tab.browse || _tab == _Tab.artists || _tab == _Tab.tracks;
 
-  bool get _done => _library != null && _items.length >= _total;
-
   Future<void> _reload() async {
-    _generation++;
+    final gen = ++_generation;
     setState(() {
-      _items.clear();
-      _total = 0;
-      _error = null;
-      _loading = false;
+      _libraryError = null;
+      _lit = null;
+      _dimmed.clear();
+      _starts.clear();
+      _finding.clear();
+      _current = '#';
+      _jumpIndex = null;
     });
-    await _loadMore();
-  }
-
-  Future<void> _loadMore() async {
-    if (_loading || (_done && _items.isNotEmpty) || _error != null) return;
-    final gen = _generation;
-    setState(() => _loading = true);
     try {
       final Library lib = _library ??
           await ref.read(libraryProvider(widget.libraryRef).future);
+      if (!mounted || gen != _generation) return;
       _library = lib;
-      // The other tabs come from providers; only the grid pages by hand.
+      // The other tabs come from providers; only the paged ones load here.
       if (!_paged) {
-        if (mounted) setState(() => _loading = false);
+        setState(() {});
         return;
       }
-      final page = await ref
-          .read(backendsProvider)[lib.serverId]!
-          .libraryItems(lib,
-              start: _items.length, limit: _pageSize, query: _query);
-      if (!mounted || gen != _generation) return;
-      setState(() {
-        _items.addAll(page.items);
-        // An empty page ends paging even if the server's total was off.
-        _total = page.items.isEmpty ? _items.length : page.total;
-        _loading = false;
-      });
-      // More pages load as the grid scrolls near its end; a grid that fits
-      // the screen (a maximized desktop window) can't scroll, so it would
-      // stop at the first page. Keep loading until it reaches past the end.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && gen == _generation && !_done && _scroll.hasClients &&
-            _scroll.position.extentAfter < 900) {
-          _loadMore();
-        }
-      });
+      final backend = ref.read(backendsProvider)[lib.serverId]!;
+      final query = _query;
+      await _pages.reset((start, limit) =>
+          backend.libraryItems(lib, start: start, limit: limit, query: query));
+      if (!mounted || gen != _generation || !_lettersShown) return;
+      // Which letters have anything (counted once per list). If that fails
+      // the list still shows, with every letter offered.
+      try {
+        final lit = await backend.lettersPresent(lib,
+            query: query, total: _pages.total);
+        if (mounted && gen == _generation) setState(() => _lit = lit);
+      } catch (_) {}
     } catch (e) {
       if (!mounted || gen != _generation) return;
+      setState(() => _libraryError = e);
+    }
+  }
+
+  /// The A–Z column is for Title order, A to Z, with enough to jump over.
+  bool get _lettersShown =>
+      _paged &&
+      _query.sort == SortField.title &&
+      !_query.descending &&
+      _pages.started &&
+      _pages.error == null &&
+      _pages.total >= 60;
+
+  Set<String> get _litLetters =>
+      (_lit ?? letterKeys.toSet()).difference(_dimmed);
+
+  /// The letter of the row at the top, by its last item (a jump's row can
+  /// start with the letter before): from the item, or (not loaded yet)
+  /// from where the letters were found to start.
+  void _updateCurrent() {
+    final g = _geometry;
+    if (!mounted || g == null || !_scroll.hasClients || _pages.total == 0) return;
+    final top = (g.indexAt(_scroll.offset + 1) + g.columns - 1)
+        .clamp(0, _pages.total - 1);
+    // A page ahead, so holding Down on the remote doesn't reach grey
+    // places (they can't take focus).
+    _pages.want(top + _pages.pageSize);
+    final item = _pages.at(top);
+    String? letter;
+    if (item != null) {
+      letter = letterOf(item);
+    } else {
+      var best = -1;
+      for (final e in _starts.entries) {
+        if (e.value <= top && e.value > best) {
+          best = e.value;
+          letter = e.key;
+        }
+      }
+    }
+    if (letter != null && letter != _current) setState(() => _current = letter!);
+  }
+
+  void _layout(ListGeometry g) {
+    if (g == _geometry) return;
+    _geometry = g;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateCurrent());
+  }
+
+  void _focusMoved() {
+    final node = FocusManager.instance.primaryFocus;
+    if (node == null || node == _listArea) return;
+    for (FocusNode? n = node.parent; n != null; n = n.parent) {
+      if (n == _listArea) {
+        _lastInList = node;
+        return;
+      }
+    }
+  }
+
+  /// Shows [letter]'s first item at the top; on TV the remote's focus goes
+  /// to it. A letter found empty is dimmed (the jump lands on the next).
+  Future<void> _jump(String letter) async {
+    final lib = _library;
+    if (lib == null || _pages.total == 0) return;
+    final gen = _generation;
+    final seq = ++_jumpSeq;
+    final backend = ref.read(backendsProvider)[lib.serverId]!;
+    final messenger = ScaffoldMessenger.of(context);
+    final tv = AppLayout.of(context).tv;
+    final query = _query, total = _pages.total;
+    try {
+      final start = _starts[letter] ??
+          await (_finding[letter] ??= backend
+              .letterStart(lib, letter, query: query, total: total)
+              .whenComplete(() {
+            if (gen == _generation) _finding.remove(letter);
+          }));
+      if (!mounted || gen != _generation) return;
+      _starts[letter] = start;
+      final at = start.clamp(0, _pages.total - 1);
+      await _pages.ensure(at);
+      if (!mounted || gen != _generation) return;
+      final item = _pages.at(at);
+      if (item == null) return; // the page failed (its snackbar says why)
+      if (letter != '#' && letterOf(item) != letter) {
+        setState(() => _dimmed.add(letter));
+      }
+      // Only the newest jump moves anything, and only while this page is
+      // the one on screen and (remote) the column still has the focus.
+      final inColumn = FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<LetterColumn>() !=
+          null;
+      if (seq != _jumpSeq ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          (tv && !inColumn)) {
+        return;
+      }
+      final g = _geometry;
+      if (g != null && _scroll.hasClients) {
+        _scroll.jumpTo(g.offsetOf(at).clamp(0.0, _scroll.position.maxScrollExtent));
+      }
       setState(() {
-        _error = e;
-        _loading = false;
+        _current = letterOf(item);
+        _jumpIndex = at;
+      });
+      if (tv) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _jumpFocus.context != null) _jumpFocus.requestFocus();
+        });
+      }
+    } catch (e) {
+      if (!mounted || gen != _generation) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(friendlyError(e))));
+    }
+  }
+
+  /// Left from the column: back to where the remote was in the list, or
+  /// the top row's first item if that's gone.
+  void _leaveColumn() {
+    final last = _lastInList;
+    if (last != null && (last.context?.mounted ?? false)) {
+      last.requestFocus();
+      return;
+    }
+    final g = _geometry;
+    if (g == null || !_scroll.hasClients) return;
+    setState(() => _jumpIndex =
+        g.indexAt(_scroll.offset + 1).clamp(0, _pages.total - 1));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _jumpFocus.context != null) _jumpFocus.requestFocus();
+    });
+  }
+
+  FocusNode? _focusNodeFor(int index) => index == _jumpIndex ? _jumpFocus : null;
+
+  /// [index]'s item, asking for its page when it isn't loaded (after this
+  /// frame: the list is building).
+  MediaItem? _itemAt(int index) {
+    final item = _pages.at(index);
+    if (item == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _pages.want(index);
       });
     }
+    return item;
   }
 
   void _setQuery(LibraryQuery q) {
@@ -196,8 +377,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     _reload();
   }
 
-  /// Plays up to 200 random songs of the library, or (filtered) the songs
-  /// shown, shuffled.
+  /// Plays up to 200 random songs of the library, or (filtered) up to 500
+  /// of the songs shown, shuffled.
   Future<void> _shuffleSongs(Library lib) async {
     // Stays enabled (a disabled chip drops the remote's focus): repeat
     // presses are ignored while the songs are fetched.
@@ -206,11 +387,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final messenger = ScaffoldMessenger.of(context);
     try {
       final music = ref.read(musicProvider.notifier);
+      final backend = ref.read(backendsProvider)[lib.serverId]!;
       if (_query.filterCount > 0) {
-        if (_items.isNotEmpty) await music.playQueue([..._items]..shuffle(), 0);
+        final page = await backend.libraryItems(lib, limit: 500, query: _query);
+        if (page.items.isNotEmpty) {
+          await music.playQueue([...page.items]..shuffle(), 0);
+        }
         return;
       }
-      final songs = await ref.read(backendsProvider)[lib.serverId]!.randomTracks(lib);
+      final songs = await backend.randomTracks(lib);
       if (songs.isNotEmpty) await music.playQueue(songs, 0);
     } catch (e) {
       messenger
@@ -252,17 +437,28 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             padding: EdgeInsets.only(left: 8), child: BackOrHome()),
         title: Text(lib?.title ?? ''),
         actions: [
-          if (paged && _total > 0)
+          if (paged && _pages.total > 0)
             Center(
               child: Padding(
                 padding: const EdgeInsets.only(right: 16),
-                child: Text('$_total',
+                child: Text('${_pages.total}',
                     style: const TextStyle(color: Palette.muted)),
               ),
             ),
         ],
       ),
-      body: CustomScrollView(
+      body: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: Focus(
+      focusNode: _listArea,
+      // Pages that failed get another go once the list is scrolled.
+      child: NotificationListener<ScrollEndNotification>(
+        onNotification: (_) {
+          _pages.retryFailed();
+          return false;
+        },
+        child: CustomScrollView(
         controller: _scroll,
         slivers: [
           SliverToBoxAdapter(
@@ -375,12 +571,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               value: ref.watch(libraryFoldersProvider(widget.libraryRef)),
               empty: 'This library has no folders to browse',
             )
-          else if (_error != null && _items.isEmpty)
+          else if ((_libraryError ?? _pages.error) case final e?)
             SliverFillRemaining(
               hasScrollBody: false,
-              child: MessageView.error(_error!, onRetry: _reload),
+              child: MessageView.error(e, onRetry: _reload),
             )
-          else if (_items.isEmpty && !_loading && _library != null)
+          else if (_library == null || !_pages.started)
+            const SliverToBoxAdapter(
+              child: Padding(padding: EdgeInsets.all(24), child: Loading()),
+            )
+          else if (_pages.total == 0)
             SliverFillRemaining(
               hasScrollBody: false,
               child: _query.filterCount > 0 && filterable
@@ -402,20 +602,45 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           : null,
                     ),
             )
-          else ...[
-            if (tab == _Tab.tracks)
-              _SongList(
-                songs: _items,
-                autofocusFirst: l.tv,
-                onPlay: (song) => playItem(context, song, queue: _items),
-              )
-            else
-              MediaSliverGrid(items: _items, autofocusFirst: l.tv),
-            if (_loading)
-              const SliverToBoxAdapter(
-                child: Padding(padding: EdgeInsets.all(24), child: Loading()),
+          else if (tab == _Tab.tracks)
+            _SongList(
+              count: _pages.total,
+              itemAt: _itemAt,
+              autofocusFirst: l.tv,
+              focusNodeFor: _focusNodeFor,
+              onLayout: _layout,
+              // The queue plays on through the loaded songs around it.
+              onPlay: (i) {
+                final (run, at) = _pages.runAround(i);
+                if (run.isNotEmpty) playItem(context, run[at], queue: run);
+              },
+            )
+          else
+            MediaSliverGrid(
+              count: _pages.total,
+              itemAt: _itemAt,
+              shape: kind == LibraryKind.music ? CardShape.square : CardShape.poster,
+              autofocusFirst: l.tv,
+              focusNodeFor: _focusNodeFor,
+              onLayout: _layout,
+            ),
+        ],
+        ),
+      ),
+          )),
+          if (_lettersShown)
+            Padding(
+              padding: EdgeInsets.fromLTRB(0, 8, l.tv ? 16 : 4, 8),
+              child: SizedBox(
+                width: l.tv ? 40 : 26,
+                child: LetterColumn(
+                  current: _current,
+                  lit: _litLetters,
+                  onJump: _jump,
+                  onLeave: _leaveColumn,
+                ),
               ),
-          ],
+            ),
         ],
       ),
     );
@@ -815,12 +1040,23 @@ class _FilterPanelState extends ConsumerState<_FilterPanel> {
 
 
 /// A music library's songs: one row each (album art, title, "artist ·
-/// album", length); selecting one plays the shown list from it.
+/// album", length), full length: rows not loaded yet are grey. Selecting
+/// one plays on from it.
 class _SongList extends StatelessWidget {
-  const _SongList({required this.songs, required this.onPlay, this.autofocusFirst = false});
-  final List<MediaItem> songs;
-  final ValueChanged<MediaItem> onPlay;
+  const _SongList({
+    required this.count,
+    required this.itemAt,
+    required this.onPlay,
+    this.autofocusFirst = false,
+    this.focusNodeFor,
+    this.onLayout,
+  });
+  final int count;
+  final MediaItem? Function(int index) itemAt;
+  final ValueChanged<int> onPlay;
   final bool autofocusFirst;
+  final FocusNode? Function(int index)? focusNodeFor;
+  final ValueChanged<ListGeometry>? onLayout;
 
   static String _length(Duration d) {
     final s = d.inSeconds;
@@ -830,43 +1066,75 @@ class _SongList extends StatelessWidget {
         : '${s ~/ 60}:${two(s % 60)}';
   }
 
+  /// Every row the same height (a two-line tile at this text size), so a
+  /// row's place is known before it loads.
+  static double rowHeight(BuildContext context) {
+    final t = MediaQuery.textScalerOf(context);
+    final lines = t.scale(16) * 1.5 + t.scale(14) * 1.43 + 16;
+    return lines < 72 ? 72 : lines.ceilToDouble();
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppLayout.of(context);
+    final height = rowHeight(context);
     return SliverPadding(
       padding: EdgeInsets.fromLTRB(l.gutter - 16, 4, l.gutter - 16, 32),
-      sliver: SliverList.builder(
-        itemCount: songs.length,
-        itemBuilder: (context, i) {
-          final song = songs[i];
-          final by = [
-            song.grandparentTitle,
-            song.parentTitle,
-          ].whereType<String>().where((t) => t.isNotEmpty).join(' · ');
-          final length = song.duration;
-          final row = ListTile(
-            autofocus: autofocusFirst && i == 0,
-            leading: ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: SizedBox.square(
-                dimension: 44,
-                child: Artwork(
-                    image: song.poster, aspect: 1, icon: Icons.music_note, seed: song.title),
+      sliver: SliverLayoutBuilder(builder: (context, c) {
+        onLayout?.call(ListGeometry(
+            leading: c.precedingScrollExtent, columns: 1, rowExtent: height));
+        return SliverFixedExtentList.builder(
+          itemExtent: height,
+          itemCount: count,
+          itemBuilder: (context, i) {
+            final song = itemAt(i);
+            if (song == null) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Row(children: [
+                  SizedBox.square(
+                    dimension: 44,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Palette.surface,
+                        borderRadius: BorderRadius.all(Radius.circular(4)),
+                      ),
+                    ),
+                  ),
+                ]),
+              );
+            }
+            final by = [
+              song.grandparentTitle,
+              song.parentTitle,
+            ].whereType<String>().where((t) => t.isNotEmpty).join(' · ');
+            final length = song.duration;
+            final row = ListTile(
+              key: ValueKey(song.id),
+              autofocus: autofocusFirst && i == 0,
+              focusNode: focusNodeFor?.call(i),
+              leading: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: SizedBox.square(
+                  dimension: 44,
+                  child: Artwork(
+                      image: song.poster, aspect: 1, icon: Icons.music_note, seed: song.title),
+                ),
               ),
-            ),
-            title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: by.isEmpty
-                ? null
-                : Text(by, maxLines: 1, overflow: TextOverflow.ellipsis),
-            trailing: length == null || length == Duration.zero
-                ? null
-                : Text(_length(length), style: const TextStyle(color: Palette.muted)),
-            onTap: () => onPlay(song),
-            onLongPress: () => openItem(context, song),
-          );
-          return Row(children: [Expanded(child: row), SongDetailsButton(song: song)]);
-        },
-      ),
+              title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: by.isEmpty
+                  ? null
+                  : Text(by, maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: length == null || length == Duration.zero
+                  ? null
+                  : Text(_length(length), style: const TextStyle(color: Palette.muted)),
+              onTap: () => onPlay(i),
+              onLongPress: () => openItem(context, song),
+            );
+            return Row(children: [Expanded(child: row), SongDetailsButton(song: song)]);
+          },
+        );
+      }),
     );
   }
 }

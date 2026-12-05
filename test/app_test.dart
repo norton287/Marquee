@@ -18,6 +18,7 @@ import 'package:marquee/core/car_library.dart';
 import 'package:marquee/core/car_log.dart';
 import 'package:marquee/core/car_watch.dart';
 import 'package:marquee/core/demo.dart';
+import 'package:marquee/core/letters.dart';
 import 'package:marquee/core/jellyfin.dart';
 import 'package:marquee/core/models.dart';
 import 'package:marquee/core/music_engine.dart';
@@ -32,6 +33,8 @@ import 'package:marquee/core/voice_search.dart';
 import 'package:marquee/ui/add_server_screen.dart';
 import 'package:marquee/ui/home_screen.dart';
 import 'package:marquee/ui/libraries_screen.dart';
+import 'package:marquee/ui/letter_column.dart';
+import 'package:marquee/ui/theme.dart' show AppLayout, Palette;
 import 'package:marquee/ui/library_screen.dart';
 import 'package:marquee/ui/manage.dart';
 import 'package:marquee/ui/music.dart';
@@ -1536,6 +1539,468 @@ void main() {
     expect(grid.position.maxScrollExtent, greaterThan(0));
   });
 
+
+  group('Letter jump', () {
+    Future<(ProviderContainer, BigMusicDemo)> openBig(WidgetTester tester,
+        {Size size = const Size(1440, 900), bool tv = false, BigMusicDemo? backend}) async {
+      final big = backend ?? BigMusicDemo();
+      await _pump(tester, size, tv: tv, overrides: [
+        trackPlayerFactoryProvider.overrideWithValue(() => FakeTrackPlayer()),
+        backendsProvider.overrideWithValue(<String, MediaBackend>{'demo': big}),
+      ]);
+      if (tv) tester.view.devicePixelRatio = 2;
+      await tester.tap(find.text('Libraries').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Music').last);
+      await tester.pumpAndSettle();
+      return (ProviderScope.containerOf(tester.element(find.byType(MarqueeApp))), big);
+    }
+
+    Finder column() => find.byType(LetterColumn);
+    Finder letter(String l) => find.descendant(of: column(), matching: find.text(l));
+    String highlighted(WidgetTester tester) => tester
+        .widgetList<Text>(find.descendant(of: column(), matching: find.byType(Text)))
+        // Accent; or, under the remote's focus, drawn on an accent circle.
+        .firstWhere((t) => t.style?.color == Palette.accent,
+            orElse: () => tester
+                .widgetList<Text>(find.descendant(of: column(), matching: find.byType(Text)))
+                .firstWhere((t) => t.style?.color == Palette.onAccent))
+        .data!;
+    ScrollPosition libraryScroll(WidgetTester tester) => tester
+        .state<ScrollableState>(find.descendant(
+            of: find.byType(LibraryScreen), matching: find.byType(Scrollable)).first)
+        .position;
+    String? focusedText() {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      if (ctx == null) return null;
+      final texts = find.descendant(
+          of: find.byElementPredicate((e) => e == ctx), matching: find.byType(Text));
+      return texts.evaluate().isEmpty ? null : (texts.evaluate().first.widget as Text).data;
+    }
+    /// The cards in the top row on screen.
+    List<String> topRow(WidgetTester tester) {
+      final cards = find.descendant(
+          of: find.byType(LibraryScreen), matching: find.byType(MediaCard)).hitTestable();
+      final all = cards.evaluate().map((e) => e.widget as MediaCard).toList();
+      double y(MediaCard c) => tester.getTopLeft(find.byWidget(c)).dy;
+      final top = all.map(y).reduce((a, b) => a < b ? a : b);
+      return [for (final c in all) if (y(c) == top) c.item.title];
+    }
+
+    testWidgets('shown in Title order on the paged tabs of a big library only', (tester) async {
+      await openBig(tester);
+      expect(column(), findsOneWidget);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+      await tester.pumpAndSettle();
+      expect(column(), findsOneWidget);
+      await tester.tap(find.widgetWithText(ActionChip, 'Title'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Date added').last);
+      await tester.pumpAndSettle();
+      expect(column(), findsNothing);
+      await tester.tap(find.widgetWithText(ActionChip, 'Date added'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Title').last);
+      await tester.pumpAndSettle();
+      expect(column(), findsOneWidget);
+      // Title again flips to descending.
+      await tester.tap(find.widgetWithText(ActionChip, 'Title'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Title').last);
+      await tester.pumpAndSettle();
+      expect(column(), findsNothing);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Collections'));
+      await tester.pumpAndSettle();
+      expect(column(), findsNothing);
+    });
+
+    testWidgets('a small library has no column', (tester) async {
+      await _pump(tester, const Size(1440, 900));
+      await tester.tap(find.text('Libraries').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Music').last);
+      await tester.pumpAndSettle();
+      expect(column(), findsNothing);
+    });
+
+    testWidgets('tapping R shows the first R album at the top, skipping the pages before', (tester) async {
+      final (_, big) = await openBig(tester);
+      await tester.tap(letter('R'));
+      await tester.pumpAndSettle();
+      // A grid row can start a few albums before the letter.
+      expect(topRow(tester), contains('R Album 394'));
+      expect(highlighted(tester), 'R');
+      // Pages in between were never loaded as pages (the search reads
+      // single items and a window, not 60-item pages).
+      // (Page 1 loads with the first screen: the page ahead.)
+      expect(big.calls.where((c) => c.$3 == 60 && c.$2 >= 120 && c.$2 < 300), isEmpty,
+          reason: '${big.calls}');
+      libraryScroll(tester).jumpTo(libraryScroll(tester).maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(highlighted(tester), 'Z');
+    });
+
+    testWidgets('TV: Right reaches the column on the current letter; OK lands on the first R album; Left returns',
+        (tester) async {
+      await openBig(tester, size: const Size(1920, 1080), tv: true);
+      await tester.pumpAndSettle();
+      final first = find.text(BigMusicDemo.titleAt(0));
+      Focus.of(tester.element(first)).requestFocus();
+      await tester.pumpAndSettle();
+      bool inColumn() =>
+          FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<LetterColumn>() != null;
+      for (var i = 0; i < 10 && !inColumn(); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+      }
+      // On the letter it highlights.
+      expect(focusedText(), highlighted(tester));
+      // Left goes back to the card it came from.
+      final before = BigMusicDemo.titleAt(AppLayout.tvSquareColumns - 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+      expect(focusedText(), before);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(inColumn(), isTrue);
+      for (var i = 0; i < 30 && focusedText() != 'R'; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+      }
+      expect(focusedText(), 'R');
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(focusedText(), 'R Album 394');
+    });
+
+    testWidgets('Tracks with a filter jumps within the filtered songs', (tester) async {
+      await openBig(tester);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ActionChip, 'Filter'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Genre'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Jazz'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.tap(letter('R'));
+      await tester.pumpAndSettle();
+      // Jazz songs are the odd ones: the first R one is 395.
+      final rows = find.descendant(of: find.byType(LibraryScreen),
+          matching: find.textContaining(' Song ')).hitTestable();
+      final tops = {
+        for (final e in rows.evaluate())
+          (e.widget as Text).data!: tester.getTopLeft(find.byWidget(e.widget)).dy,
+      };
+      final firstShown = (tops.entries.toList()..sort((a, b) => a.value.compareTo(b.value))).first.key;
+      expect(firstShown, 'R Song 395');
+    });
+
+    testWidgets("off counts (Plex albums): nothing dimmed first; an empty letter dims once tried",
+        (tester) async {
+      await openBig(tester, backend: BigMusicDemo(exact: false, countError: 40, noQ: true));
+      double alpha(String l) => tester.widget<Text>(letter(l)).style!.color!.a;
+      expect(alpha('Q'), alpha('P'));
+      await tester.tap(letter('Q'));
+      await tester.pumpAndSettle();
+      expect(topRow(tester).where((t) => t.startsWith('R Album')), isNotEmpty);
+      expect(alpha('Q'), lessThan(alpha('P')));
+    });
+
+    testWidgets("a jump whose page fails says why and keeps the column's focus", (tester) async {
+      final (_, big) = await openBig(tester, size: const Size(1920, 1080), tv: true);
+      await tester.pumpAndSettle();
+      final first = find.text(BigMusicDemo.titleAt(0));
+      Focus.of(tester.element(first)).requestFocus();
+      await tester.pumpAndSettle();
+      bool inColumn() =>
+          FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<LetterColumn>() != null;
+      for (var i = 0; i < 10 && !inColumn(); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+      }
+      for (var i = 0; i < 30 && focusedText() != 'R'; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+      }
+      big.failPagesFrom = 300;
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('Server unreachable'), findsOneWidget);
+      expect(focusedText(), 'R');
+    });
+
+    testWidgets('changing the sort mid-jump drops the jump', (tester) async {
+      final (_, big) = await openBig(tester);
+      big.countGate = Completer();
+      await tester.tap(letter('R'));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(ActionChip, 'Title'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Date added').last);
+      await tester.pump();
+      big.countGate!.complete();
+      await tester.pumpAndSettle();
+      expect(libraryScroll(tester).pixels, 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets("letters that can't be counted leave the list and offer every letter", (tester) async {
+      final big = BigMusicDemo()..lettersFail = true;
+      await openBig(tester, backend: big);
+      expect(find.text(BigMusicDemo.titleAt(4)), findsOneWidget);
+      expect(column(), findsOneWidget);
+    });
+
+    testWidgets('a jump that finishes under another page neither scrolls nor takes focus', (tester) async {
+      final (_, big) = await openBig(tester);
+      big.countGate = Completer();
+      await tester.tap(letter('R'));
+      await tester.pump();
+      await tester.tap(find.text(BigMusicDemo.titleAt(4)));
+      await tester.pumpAndSettle();
+      expect(find.byType(LibraryScreen), findsNothing);
+      big.countGate!.complete();
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(libraryScroll(tester).pixels, 0);
+    });
+
+    testWidgets('the newest jump wins, whichever finishes first', (tester) async {
+      final (_, big) = await openBig(tester);
+      big.letterGates['M'] = Completer();
+      big.letterGates['R'] = Completer();
+      await tester.tap(letter('M'));
+      await tester.pump();
+      await tester.tap(letter('R'));
+      await tester.pump();
+      big.letterGates['R']!.complete();
+      await tester.pumpAndSettle();
+      big.letterGates['M']!.complete();
+      await tester.pumpAndSettle();
+      expect(topRow(tester), contains('R Album 394'));
+    });
+
+    testWidgets('the next page loads before the remote reaches it', (tester) async {
+      final (_, big) = await openBig(tester);
+      final a = tester.getTopLeft(find.text(BigMusicDemo.titleAt(0)));
+      final cols = topRow(tester).length;
+      final b = tester.getTopLeft(find.text(BigMusicDemo.titleAt(cols)));
+      final row = b.dy - a.dy;
+      // Row 11 at the top (the grid starts below the tabs): rows 11–15 on
+      // screen are page 1 (60–119); page 2 is the page ahead.
+      expect(cols, 6);
+      libraryScroll(tester).jumpTo(row * 12);
+      await tester.pumpAndSettle();
+      expect(big.calls.any((c) => c.$3 == 60 && c.$2 == 120), isTrue,
+          reason: '${big.calls.where((c) => c.$3 == 60)}');
+    });
+
+    testWidgets('after a resize the column still shows the top row\'s letter', (tester) async {
+      await openBig(tester);
+      await tester.tap(letter('R'));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1000, 900);
+      await tester.pumpAndSettle();
+      expect(highlighted(tester), letterOfTitle(topRow(tester).last));
+    });
+  });
+
+  group('Letter column', () {
+    late List<String> jumps;
+    late int leaves;
+    setUp(() {
+      jumps = [];
+      leaves = 0;
+    });
+    Future<void> pumpColumn(WidgetTester tester,
+        {String current = 'M', Set<String>? lit, double height = 600, bool button = false}) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (button)
+                TextButton(onPressed: () {}, child: const Text('Card')),
+              const Spacer(),
+              SizedBox(
+                width: 32,
+                height: height,
+                child: LetterColumn(
+                  current: current,
+                  lit: lit ?? letterKeys.toSet(),
+                  onJump: jumps.add,
+                  onLeave: () => leaves++,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ));
+    }
+
+    String? focusedLetter() {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      if (ctx == null) return null;
+      final texts = find.descendant(
+          of: find.byElementPredicate((e) => e == ctx), matching: find.byType(Text));
+      return texts.evaluate().isEmpty
+          ? null
+          : (texts.evaluate().first.widget as Text).data;
+    }
+
+    testWidgets('27 letters; the current one stands out, empty ones are dim', (tester) async {
+      await pumpColumn(tester, lit: letterKeys.toSet()..remove('Q'));
+      for (final l in letterKeys) {
+        expect(find.text(l), findsOneWidget);
+      }
+      Color colorOf(String l) => tester.widget<Text>(find.text(l)).style!.color!;
+      expect(colorOf('M'), Palette.accent);
+      expect(colorOf('Q').a, lessThan(colorOf('R').a));
+    });
+
+    testWidgets('remote: Right lands on the current letter; Up/Down skip dim ones; OK jumps; Left leaves',
+        (tester) async {
+      await pumpColumn(tester, lit: letterKeys.toSet()..remove('N'), button: true);
+      Focus.of(tester.element(find.text('Card'))).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(focusedLetter(), 'M');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(focusedLetter(), 'O');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(focusedLetter(), 'M');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(jumps, ['O']);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(leaves, 1);
+    });
+
+    testWidgets('touch: tap jumps; a drag jumps once per letter, not to dim ones', (tester) async {
+      await pumpColumn(tester, lit: letterKeys.toSet()..remove('C'));
+      await tester.tap(find.text('R'));
+      expect(jumps, ['R']);
+      jumps.clear();
+      final from = tester.getCenter(find.text('A'));
+      final to = tester.getCenter(find.text('D'));
+      final g = await tester.startGesture(from);
+      for (var i = 1; i <= 12; i++) {
+        await g.moveTo(Offset.lerp(from, to, i / 12)!);
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(jumps.last, 'D');
+      expect(jumps.toSet().length, jumps.length);
+      expect(jumps, isNot(contains('C')));
+    });
+
+    testWidgets('fits a short screen', (tester) async {
+      await pumpColumn(tester, height: 300);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Library paging', () {
+    Future<(ProviderContainer, BigMusicDemo)> openBig(WidgetTester tester,
+        {Size size = const Size(1440, 900), bool tv = false, BigMusicDemo? backend}) async {
+      final big = backend ?? BigMusicDemo();
+      await _pump(tester, size, tv: tv, overrides: [
+        trackPlayerFactoryProvider.overrideWithValue(() => FakeTrackPlayer()),
+        backendsProvider.overrideWithValue(<String, MediaBackend>{'demo': big}),
+      ]);
+      await tester.tap(find.text('Libraries').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Music').last);
+      await tester.pumpAndSettle();
+      return (ProviderScope.containerOf(tester.element(find.byType(MarqueeApp))), big);
+    }
+
+    ScrollPosition libraryScroll(WidgetTester tester) => tester
+        .state<ScrollableState>(find.descendant(
+            of: find.byType(LibraryScreen), matching: find.byType(Scrollable)).first)
+        .position;
+
+    testWidgets('a big library loads the pages in view, not the ones before', (tester) async {
+      final (_, big) = await openBig(tester);
+      expect(find.text('600'), findsOneWidget);
+      // Pages (the letter column's counts read single items, not pages).
+      final pages = big.calls.where((c) => c.$3 == 60);
+      expect(pages.every((c) => c.$2 < 120), isTrue, reason: '${big.calls}');
+      final pos = libraryScroll(tester);
+      // The list is full length: its end is there before anything loads.
+      pos.jumpTo(pos.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(big.calls.any((c) => c.$2 == 540), isTrue);
+      expect(big.calls.where((c) => c.$3 == 60 && c.$2 >= 120 && c.$2 < 420), isEmpty,
+          reason: '${big.calls}');
+      expect(find.text('Z Album 599'), findsOneWidget);
+    });
+
+    testWidgets('a song plays on through the loaded songs around it', (tester) async {
+      final (c, _) = await openBig(tester);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(BigMusicDemo.titleAt(3).replaceFirst('Album', 'Song')));
+      await tester.pumpAndSettle();
+      final music = c.read(musicProvider);
+      expect(music.index, 3);
+      // Page 0, and page 1 (the page ahead) once it's in.
+      expect(music.queue.length, isIn([60, 120]));
+    });
+
+    testWidgets('Shuffle with a filter plays up to 500 of the filtered songs', (tester) async {
+      final (c, big) = await openBig(tester);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ActionChip, 'Filter'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Genre'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rock'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      big.calls.clear();
+      await tester.tap(find.widgetWithText(ActionChip, 'Shuffle'));
+      await tester.pumpAndSettle();
+      expect(big.calls, [(LibraryView.tracks, 0, 500)]);
+      final queue = c.read(musicProvider).queue;
+      expect(queue.length, 300);
+      expect(queue.every((t) => t.genres.contains('Rock')), isTrue);
+    });
+
+    testWidgets('back from an album keeps the place and the loaded pages', (tester) async {
+      final (_, big) = await openBig(tester);
+      final pos = libraryScroll(tester);
+      pos.jumpTo(2000);
+      await tester.pumpAndSettle();
+      final firstPages = big.calls.where((c) => c.$2 == 0).length;
+      final card = find.descendant(of: find.byType(LibraryScreen),
+          matching: find.textContaining(' Album ')).hitTestable().first;
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(find.byType(LibraryScreen), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(libraryScroll(tester).pixels, 2000);
+      expect(big.calls.where((c) => c.$2 == 0).length, firstPages);
+    });
+  });
 
   group('Music Tracks tab', () {
     Future<ProviderContainer> openMusic(WidgetTester tester,
@@ -5852,6 +6317,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ChoiceChip, 'All'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text(title).first, 300,
+        scrollable: find.descendant(
+            of: find.byType(LibraryScreen), matching: find.byType(Scrollable)).first);
+    await tester.ensureVisible(find.text(title).first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text(title).first);
     await tester.pumpAndSettle();
   }
@@ -6446,8 +6916,9 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
     await tester.pumpAndSettle();
     expect(find.text('Deleted Ember & Ash'), findsOneWidget);
-    // Back on the library grid, which reloaded without it.
-    expect(find.widgetWithText(ChoiceChip, 'All'), findsOneWidget);
+    // Back on the library grid (scrolled to where the movie was), which
+    // reloaded without it.
+    expect(find.byType(LibraryScreen), findsOneWidget);
     expect(find.text('Ember & Ash'), findsNothing);
     final container =
         ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
@@ -7271,6 +7742,66 @@ void main() {
     expect(cats.map((c) => c.id), ['genre', 'year']);
   });
 
+  test('Plex counts what sorts before a letter, in the same list', () async {
+    final uris = <Uri>[];
+    final dio = Dio(BaseOptions(baseUrl: 'http://h'))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+        uris.add(o.uri);
+        h.resolve(Response(requestOptions: o, data: jsonDecode(jsonEncode({
+          'MediaContainer': {'totalSize': 42, 'size': 0}})), statusCode: 200));
+      }));
+    final plex = PlexBackend(
+        const ServerConfig(id: 'p', kind: ServerKind.plex, name: 'P', baseUrl: 'http://h', token: 't'),
+        dio: dio);
+    const music = Library(serverId: 'p', id: '7', title: 'Music', kind: LibraryKind.music);
+    expect(await plex.countBefore(music, 'R',
+        query: const LibraryQuery(view: LibraryView.artists)), 42);
+    expect(uris.last.path, '/library/sections/7/all');
+    expect(uris.last.queryParameters, allOf(containsPair('type', '8'),
+        containsPair('titleSort<<', 'R'), containsPair('X-Plex-Container-Size', '0')));
+    await plex.countBefore(music, 'R', query: const LibraryQuery(
+        view: LibraryView.tracks, filters: {'genre': [FilterValue('6', 'Rock')]}));
+    expect(uris.last.queryParameters, allOf(containsPair('type', '10'),
+        containsPair('genre', '6'), containsPair('titleSort<<', 'R')));
+    // Album counts are off on real servers; the rest are exact.
+    expect(plex.exactCounts(music, const LibraryQuery()), isFalse);
+    expect(plex.exactCounts(music, const LibraryQuery(view: LibraryView.artists)), isTrue);
+    expect(plex.exactCounts(music, const LibraryQuery(view: LibraryView.tracks)), isTrue);
+    // Movies and shows weren't checked on a real server: never dimmed up front.
+    const movies = Library(serverId: 'p', id: '1', title: 'Movies', kind: LibraryKind.movies);
+    expect(plex.exactCounts(movies, const LibraryQuery()), isFalse);
+    // Inexact counts: every letter is offered, nothing asked.
+    uris.clear();
+    expect(await plex.lettersPresent(music, query: const LibraryQuery(), total: 3000),
+        letterKeys.toSet());
+    expect(uris, isEmpty);
+  });
+
+  test('Jellyfin counts what sorts before a letter, in the same list', () async {
+    final calls = <Map<String, dynamic>>[];
+    final dio = Dio(BaseOptions(baseUrl: 'http://jf'))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+        calls.add({'path': o.path, ...o.queryParameters});
+        h.resolve(Response(requestOptions: o,
+            data: jsonDecode(jsonEncode({'Items': [], 'TotalRecordCount': 17})), statusCode: 200));
+      }));
+    final jf = JellyfinBackend(
+        const ServerConfig(id: 'j', kind: ServerKind.jellyfin, name: 'J',
+            baseUrl: 'http://jf', token: 't', userId: 'u'),
+        dio: dio);
+    const music = Library(serverId: 'j', id: 'M', title: 'Music', kind: LibraryKind.music);
+    expect(await jf.countBefore(music, 'R', query: const LibraryQuery(
+        view: LibraryView.tracks, filters: {'genre': [FilterValue('g1', 'Rock')]})), 17);
+    expect(calls.last, allOf(containsPair('path', '/Items'), containsPair('includeItemTypes', 'Audio'),
+        containsPair('nameLessThan', 'R'), containsPair('limit', 0), containsPair('genreIds', 'g1')));
+    await jf.countBefore(music, 'R', query: const LibraryQuery(view: LibraryView.artists));
+    expect(calls.last, allOf(containsPair('path', '/Artists/AlbumArtists'),
+        containsPair('nameLessThan', 'R')));
+    // Not checked on a real Jellyfin yet (case of SortName vs the letter):
+    // nothing dimmed up front.
+    expect(jf.exactCounts(music, const LibraryQuery()), isFalse);
+  });
+
   test('Demo lists songs and sorts by plays', () async {
     final demo = DemoBackend(demoServer);
     final music = (await demo.libraries()).firstWhere((l) => l.kind == LibraryKind.music);
@@ -7515,7 +8046,8 @@ void main() {
       'genre': [FilterValue('Comedy', 'Comedy'), FilterValue('Drama', 'Drama')],
       'year': [FilterValue('2023', '2023')],
     }));
-    expect(page.items.map((i) => i.title), ['Static Bloom', 'The Cartographer']);
+    // By sort title, as servers do: "The Cartographer" sorts as "Cartographer".
+    expect(page.items.map((i) => i.title), ['The Cartographer', 'Static Bloom']);
   });
 
   testWidgets('TV: filter the All grid by two genres and a year, then remove',
@@ -8136,4 +8668,99 @@ class SlowPlaybackDemo extends DemoBackend {
     await _gate.future;
     return super.playback(item, request);
   }
+}
+
+/// A music library big enough to page: 600 albums and 600 songs (4 titled
+/// with digits first, then A–Z), recording every page asked for.
+class BigMusicDemo extends DemoBackend {
+  BigMusicDemo({this.exact = true, this.countError = 0, this.noQ = false})
+      : super(demoServer);
+  final bool exact;
+  final int countError;
+
+  /// No albums or songs under Q.
+  final bool noQ;
+
+  /// Holds every count until completed (a jump in flight).
+  Completer<void>? countGate;
+
+  /// Holds one letter's counts until completed.
+  final letterGates = <String, Completer<void>>{};
+
+  /// Counting the letters fails.
+  bool lettersFail = false;
+
+  @override
+  Future<Set<String>> lettersPresent(Library library,
+      {required LibraryQuery query, required int total}) {
+    if (lettersFail) throw const BackendException('Server unreachable');
+    return super.lettersPresent(library, query: query, total: total);
+  }
+  final calls = <(LibraryView, int, int)>[];
+  Object? failPagesFrom;
+
+  static String titleAt(int i) => i < 4
+      ? '${1990 + i} Mix'
+      : '${letterKeys[1 + (i - 4) * 26 ~/ 596]} Album ${i.toString().padLeft(3, '0')}';
+
+  late final albums = [
+    for (var i = 0; i < 600; i++)
+      MediaItem(serverId: demoServer.id, id: 'ba$i', kind: MediaKind.album,
+          title: titleAt(i), grandparentTitle: 'Artist'),
+  ];
+  late final songs = [
+    for (var i = 0; i < 600; i++)
+      MediaItem(serverId: demoServer.id, id: 'bs$i', kind: MediaKind.track,
+          title: titleAt(i).replaceFirst('Album', 'Song'),
+          grandparentTitle: 'Artist', parentTitle: 'Album',
+          genres: i.isEven ? const ['Rock'] : const ['Jazz']),
+  ];
+
+  @override
+  Future<Paged> libraryItems(Library library,
+      {int start = 0, int limit = 60, LibraryQuery query = const LibraryQuery()}) async {
+    if (library.kind != LibraryKind.music || query.view == LibraryView.artists) {
+      return super.libraryItems(library, start: start, limit: limit, query: query);
+    }
+    calls.add((query.view, start, limit));
+    if (failPagesFrom != null && start >= (failPagesFrom as int)) {
+      throw const BackendException('Server unreachable');
+    }
+    var list = query.view == LibraryView.tracks ? songs : albums;
+    if (noQ) list = list.where((i) => !i.title.startsWith('Q ')).toList();
+    final genres = {...?query.filters['genre']?.map((v) => v.id)};
+    if (genres.isNotEmpty) list = list.where((i) => i.genres.any(genres.contains)).toList();
+    return Paged(list.skip(start).take(limit).toList(), list.length);
+  }
+
+  @override
+  Future<List<FilterCategory>> filterCategories(Library library,
+          {LibraryView view = LibraryView.items}) async =>
+      const [FilterCategory('genre', 'Genre')];
+
+  @override
+  Future<List<FilterValue>> filterValues(Library library, FilterCategory category,
+          {String? search}) async =>
+      const [FilterValue('Rock', 'Rock'), FilterValue('Jazz', 'Jazz')];
+
+  @override
+  bool exactCounts(Library library, LibraryQuery query) => exact;
+
+  @override
+  Future<int?> countBefore(Library library, String letter,
+      {LibraryQuery query = const LibraryQuery()}) async {
+    await countGate?.future;
+    await letterGates[letter]?.future;
+    final n = await super.countBefore(library, letter, query: query);
+    return n == null ? null : (n + countError).clamp(0, 600);
+  }
+
+  @override
+  Future<MediaItem> item(String id, {MediaKind? kind}) async =>
+      [...albums, ...songs].where((i) => i.id == id).firstOrNull ??
+      await super.item(id, kind: kind);
+
+  @override
+  Future<List<MediaItem>> children(MediaItem parent) async =>
+      parent.id.startsWith('ba') ? const [] : super.children(parent);
 }

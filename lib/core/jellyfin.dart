@@ -163,7 +163,8 @@ class JellyfinBackend extends MediaBackend {
       {'Authorization': ClientInfo.jellyfinAuth(config.token)};
 
   static const _listFields =
-      'PrimaryImageAspectRatio,ChildCount,ProviderIds,Width,Height,DateCreated';
+      'PrimaryImageAspectRatio,ChildCount,ProviderIds,Width,Height,DateCreated,'
+      'SortName';
   static const _detailFields =
       'Overview,Genres,People,Chapters,MediaSources,MediaStreams,ProviderIds,'
       'ChildCount,Taglines,Studios,DateCreated,Width,Height';
@@ -302,6 +303,7 @@ class JellyfinBackend extends MediaBackend {
       childCount: asInt(m['ChildCount']) ?? asInt(m['RecursiveItemCount']),
       playlistEntryId: m['PlaylistItemId'] as String?,
       sortTitle: m['ForcedSortName'] as String?,
+      sortName: m['SortName'] as String?,
       poster: poster,
       thumb: thumb,
       backdrop: backdrop,
@@ -713,6 +715,42 @@ class JellyfinBackend extends MediaBackend {
         played, await recentlyAdded(library, limit: limit), limit);
   }
 
+  /// Where [query]'s list in [library] lives and what picks it out (types,
+  /// Unwatched, filters), shared by a page and a count.
+  (String, Map<String, dynamic>) _listRequest(Library library, LibraryQuery query) {
+    final params = <String, dynamic>{
+      'userId': _uid,
+      'parentId': library.id,
+      if (query.unwatchedOnly) 'filters': 'IsUnplayed',
+      // Ids in one list are alternatives; different lists must all match.
+      // Comma-separated: Jellyfin drops an id list joined with '|' (it
+      // only splits on ','); official ratings are the '|'-separated one.
+      // The Artists view isn't filtered (filters belong to the main grid).
+      if (query.view == LibraryView.items || query.view == LibraryView.tracks)
+        for (final e in query.filters.entries)
+          if (e.value.isNotEmpty && _filterParams[e.key] != null)
+            _filterParams[e.key]!: e.value
+                .map((v) => v.id)
+                .join(e.key == 'rating' ? '|' : ','),
+    };
+    if (library.kind == LibraryKind.music &&
+        query.view == LibraryView.artists) {
+      return ('/Artists/AlbumArtists', params);
+    }
+    final types = switch (library.kind) {
+      LibraryKind.movies => 'Movie',
+      LibraryKind.shows => 'Series',
+      LibraryKind.music =>
+        query.view == LibraryView.tracks ? 'Audio' : 'MusicAlbum',
+      LibraryKind.other => null,
+    };
+    return ('/Items', {
+      ...params,
+      'includeItemTypes': ?types,
+      'recursive': types != null,
+    });
+  }
+
   @override
   Future<Paged> libraryItems(
     Library library, {
@@ -727,9 +765,9 @@ class JellyfinBackend extends MediaBackend {
       SortField.rating => 'CommunityRating,SortName',
       SortField.plays => 'PlayCount,SortName',
     };
-    final common = <String, dynamic>{
-      'userId': _uid,
-      'parentId': library.id,
+    final (path, params) = _listRequest(library, query);
+    final r = await _dio.get<Map<String, dynamic>>(path, queryParameters: {
+      ...params,
       'startIndex': start,
       'limit': limit,
       'sortBy': sortBy,
@@ -737,38 +775,28 @@ class JellyfinBackend extends MediaBackend {
       'fields': _listFields,
       'enableImageTypes': 'Primary,Backdrop,Thumb',
       'imageTypeLimit': 1,
-      if (query.unwatchedOnly) 'filters': 'IsUnplayed',
-      // Ids in one list are alternatives; different lists must all match.
-      // Comma-separated: Jellyfin drops an id list joined with '|' (it
-      // only splits on ','); official ratings are the '|'-separated one.
-      // The Artists view isn't filtered (filters belong to the main grid).
-      if (query.view == LibraryView.items || query.view == LibraryView.tracks)
-        for (final e in query.filters.entries)
-          if (e.value.isNotEmpty && _filterParams[e.key] != null)
-            _filterParams[e.key]!: e.value
-                .map((v) => v.id)
-                .join(e.key == 'rating' ? '|' : ','),
-    };
-    final Response<Map<String, dynamic>> r;
-    if (library.kind == LibraryKind.music &&
-        query.view == LibraryView.artists) {
-      r = await _dio.get('/Artists/AlbumArtists', queryParameters: common);
-    } else {
-      final types = switch (library.kind) {
-        LibraryKind.movies => 'Movie',
-        LibraryKind.shows => 'Series',
-        LibraryKind.music =>
-          query.view == LibraryView.tracks ? 'Audio' : 'MusicAlbum',
-        LibraryKind.other => null,
-      };
-      r = await _dio.get('/Items', queryParameters: {
-        ...common,
-        'includeItemTypes': ?types,
-        'recursive': types != null,
-      });
-    }
+    });
     final items = _parseList(r.data);
     return Paged(items, asInt(r.data?['TotalRecordCount']) ?? items.length);
+  }
+
+  /// Not checked on a real server yet (SortName is lower case; the letter
+  /// is a capital): counts only guide the search, nothing dims up front.
+  @override
+  bool exactCounts(Library library, LibraryQuery query) => false;
+
+  /// `nameLessThan=X` (by sort name) with no items, just the count.
+  @override
+  Future<int?> countBefore(Library library, String letter,
+      {LibraryQuery query = const LibraryQuery()}) async {
+    final (path, params) = _listRequest(library, query);
+    final r = await _dio.get<Map<String, dynamic>>(path, queryParameters: {
+      ...params,
+      'nameLessThan': letter,
+      'startIndex': 0,
+      'limit': 0,
+    });
+    return asInt(r.data?['TotalRecordCount']);
   }
 
   static const _filterParams = {

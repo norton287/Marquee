@@ -325,10 +325,14 @@ class MediaCard extends ConsumerWidget {
     this.playOnTap = false,
     this.autofocus = false,
     this.contextual = false,
+    this.focusNode,
   });
 
   final MediaItem item;
   final CardShape? shape;
+
+  /// Lets a list move the remote's focus onto this card (a letter jump).
+  final FocusNode? focusNode;
 
   /// Resume straight away (continue watching); long-press opens details.
   final bool playOnTap;
@@ -353,6 +357,7 @@ class MediaCard extends ConsumerWidget {
 
     return Pressable(
       autofocus: autofocus,
+      focusNode: focusNode,
       onTap: () => playOnTap && item.kind.isPlayable
           ? playItem(context, item)
           : openItem(context, item),
@@ -665,19 +670,79 @@ class ShelfSkeleton extends StatelessWidget {
   }
 }
 
-/// Responsive grid of media cards as a sliver.
+/// Where a full-length list sits in its scroll view: row [columns] items
+/// wide, [rowExtent] apart, the first starting at [leading].
+@immutable
+class ListGeometry {
+  const ListGeometry(
+      {required this.leading, required this.columns, required this.rowExtent});
+  final double leading;
+  final int columns;
+  final double rowExtent;
+
+  /// The scroll offset that puts [index]'s row at the top.
+  double offsetOf(int index) => leading + (index ~/ columns) * rowExtent;
+
+  /// The first index of the row at the top when scrolled to [offset].
+  int indexAt(double offset) =>
+      (((offset - leading) / rowExtent).floor() * columns).clamp(0, 1 << 30);
+
+  @override
+  bool operator ==(Object other) =>
+      other is ListGeometry &&
+      other.leading == leading &&
+      other.columns == columns &&
+      other.rowExtent == rowExtent;
+
+  @override
+  int get hashCode => Object.hash(leading, columns, rowExtent);
+}
+
+/// A card-shaped grey box: a place in a list whose page hasn't loaded.
+class CardPlaceholder extends StatelessWidget {
+  const CardPlaceholder({super.key, required this.shape});
+  final CardShape shape;
+
+  @override
+  Widget build(BuildContext context) => Align(
+        alignment: Alignment.topCenter,
+        child: AspectRatio(
+          aspectRatio: cardAspect(shape),
+          child: const DecoratedBox(
+            decoration: BoxDecoration(
+              color: Palette.surface,
+              borderRadius: BorderRadius.all(Radius.circular(10)),
+            ),
+          ),
+        ),
+      );
+}
+
+/// Responsive grid of media cards as a sliver. With [itemAt] it's a
+/// full-length list of [count]: places [itemAt] has no item for yet show
+/// a [CardPlaceholder].
 class MediaSliverGrid extends StatelessWidget {
   const MediaSliverGrid({
     super.key,
-    required this.items,
+    this.items = const [],
     this.shape,
     this.contextual = false,
     this.autofocusFirst = false,
+    this.count,
+    this.itemAt,
+    this.focusNodeFor,
+    this.onLayout,
   });
   final List<MediaItem> items;
   final CardShape? shape;
   final bool contextual;
   final bool autofocusFirst;
+  final int? count;
+  final MediaItem? Function(int index)? itemAt;
+  final FocusNode? Function(int index)? focusNodeFor;
+
+  /// Told where the rows are on each layout (for jumps).
+  final ValueChanged<ListGeometry>? onLayout;
 
   @override
   Widget build(BuildContext context) {
@@ -699,6 +764,7 @@ class MediaSliverGrid extends StatelessWidget {
       CardShape.square => AppLayout.tvSquareColumns,
       CardShape.landscape => AppLayout.tvLandscapeColumns,
     };
+    final at = itemAt ?? (int i) => items[i];
     return SliverPadding(
       padding: EdgeInsets.fromLTRB(l.gutter, 12, l.gutter, 32),
       sliver: SliverLayoutBuilder(builder: (context, c) {
@@ -706,20 +772,31 @@ class MediaSliverGrid extends StatelessWidget {
             ? tvCols
             : ((c.crossAxisExtent + gap) / (target + gap)).floor().clamp(2, 12);
         final w = (c.crossAxisExtent - gap * (cols - 1)) / cols;
+        final extent = w / cardAspect(s) + cardTextHeight(context);
+        onLayout?.call(ListGeometry(
+            leading: c.precedingScrollExtent,
+            columns: cols,
+            rowExtent: extent + gap + 4));
         return SliverGrid.builder(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: cols,
             crossAxisSpacing: gap,
             mainAxisSpacing: gap + 4,
-            mainAxisExtent: w / cardAspect(s) + cardTextHeight(context),
+            mainAxisExtent: extent,
           ),
-          itemCount: items.length,
-          itemBuilder: (context, i) => MediaCard(
-            item: items[i],
-            shape: s,
-            contextual: contextual,
-            autofocus: autofocusFirst && i == 0,
-          ),
+          itemCount: count ?? items.length,
+          itemBuilder: (context, i) {
+            final item = at(i);
+            if (item == null) return CardPlaceholder(shape: s);
+            return MediaCard(
+              key: ValueKey(item.id),
+              item: item,
+              shape: s,
+              contextual: contextual,
+              autofocus: autofocusFirst && i == 0,
+              focusNode: focusNodeFor?.call(i),
+            );
+          },
         );
       }),
     );

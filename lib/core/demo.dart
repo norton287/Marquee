@@ -489,7 +489,8 @@ class DemoBackend extends MediaBackend {
   }) async {
     // A music library's Artists view lists who made its albums (unfiltered).
     if (library.kind == LibraryKind.music && query.view == LibraryView.artists) {
-      final artists = _artists()..sort((a, b) => a.title.compareTo(b.title));
+      final artists = _artists()
+        ..sort((a, b) => _sortKey(a).compareTo(_sortKey(b)));
       return Paged(artists.skip(start).take(limit).toList(), artists.length);
     }
     var list = library.kind == LibraryKind.music && query.view == LibraryView.tracks
@@ -505,7 +506,7 @@ class DemoBackend extends MediaBackend {
       list = list.where((i) => years.contains('${i.year}')).toList();
     }
     int cmp(MediaItem a, MediaItem b) => switch (query.sort) {
-          SortField.title => a.title.compareTo(b.title),
+          SortField.title => _sortKey(a).compareTo(_sortKey(b)),
           SortField.added => (a.addedAt ?? DateTime(0))
               .compareTo(b.addedAt ?? DateTime(0)),
           SortField.released => (a.year ?? 0).compareTo(b.year ?? 0),
@@ -515,6 +516,25 @@ class DemoBackend extends MediaBackend {
         };
     list.sort(query.descending ? (a, b) => cmp(b, a) : cmp);
     return Paged(list.skip(start).take(limit).toList(), list.length);
+  }
+
+  /// What a server sorts titles by: the sort title, else the title minus
+  /// "The ", ignoring case.
+  static String _sortKey(MediaItem i) {
+    var t = (i.sortName ?? i.sortTitle ?? i.title).trimLeft();
+    if (i.sortName == null && i.sortTitle == null &&
+        t.length > 4 && t.toUpperCase().startsWith('THE ')) {
+      t = t.substring(4);
+    }
+    return t.toUpperCase();
+  }
+
+  @override
+  Future<int?> countBefore(Library library, String letter,
+      {LibraryQuery query = const LibraryQuery()}) async {
+    final all = await libraryItems(library,
+        limit: 1 << 30, query: query.copyWith(sort: SortField.title, descending: false));
+    return all.items.where((i) => _sortKey(i).compareTo(letter) < 0).length;
   }
 
   @override
