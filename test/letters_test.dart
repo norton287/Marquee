@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marquee/core/demo.dart';
 import 'package:marquee/core/jellyfin.dart';
@@ -5,6 +7,7 @@ import 'package:marquee/core/letters.dart';
 import 'package:marquee/core/models.dart';
 import 'package:marquee/core/plex.dart';
 import 'package:marquee/ui/add_server_screen.dart' show demoServer;
+import 'package:marquee/ui/library_pages.dart';
 
 MediaItem _item(String title, {String? sortTitle, String? sortName}) => MediaItem(
     serverId: 's', id: title, kind: MediaKind.album, title: title,
@@ -146,6 +149,87 @@ void main() {
               all.indexWhere((i) => letterOf(i) == l), reason: '$view $l');
         }
       }
+    });
+  });
+
+  group('LibraryPages', () {
+    final all = [for (var i = 0; i < 250; i++) _item('A$i')];
+    late List<(int, int)> calls;
+    setUp(() => calls = []);
+    PageLoader loader(List<MediaItem> items, {int? claimed, Object? failAt}) =>
+        (start, limit) async {
+          calls.add((start, limit));
+          if (failAt == start) throw Exception('down');
+          return Paged(items.skip(start).take(limit).toList(), claimed ?? items.length);
+        };
+
+    test('loads only the pages asked for, once', () async {
+      final pages = LibraryPages();
+      await pages.reset(loader(all));
+      expect(pages.total, 250);
+      expect(pages.at(0)?.title, 'A0');
+      expect(pages.at(60), isNull);
+      pages.want(130);
+      pages.want(130);
+      await pages.ensure(130);
+      expect(calls, [(0, 60), (120, 60)]);
+      expect(pages.at(130)?.title, 'A130');
+    });
+
+    test("shrinks when the server's total was too big", () async {
+      final pages = LibraryPages();
+      await pages.reset(loader(all.take(180).toList(), claimed: 250));
+      await pages.ensure(200);
+      expect(pages.total, 180);
+      final short = LibraryPages();
+      await short.reset(loader(all.take(160).toList(), claimed: 250));
+      await short.ensure(130);
+      expect(short.total, 160);
+    });
+
+    test("a stale query's page never lands", () async {
+      final pages = LibraryPages();
+      final slow = Completer<Paged>();
+      final first = pages.reset((s, l) => slow.future);
+      final second = pages.reset(loader([_item('B0')]));
+      slow.complete(Paged([_item('OLD')], 1));
+      await first;
+      await second;
+      expect(pages.at(0)?.title, 'B0');
+    });
+
+    test('a failed page waits for retryFailed', () async {
+      final pages = LibraryPages();
+      await pages.reset(loader(all, failAt: 60));
+      await pages.ensure(70);
+      expect(pages.pageError, isNotNull);
+      pages.want(70);
+      expect(calls.where((c) => c.$1 == 60).length, 1);
+      pages.retryFailed();
+      pages.want(70);
+      expect(calls.where((c) => c.$1 == 60).length, 2);
+    });
+
+    test('the first page failing is the error', () async {
+      final pages = LibraryPages();
+      await pages.reset(loader(all, failAt: 0));
+      expect(pages.error, isNotNull);
+      expect(pages.started, isTrue);
+    });
+
+    test('runAround gives the loaded run around an index', () async {
+      final pages = LibraryPages();
+      await pages.reset(loader(all));
+      await pages.ensure(70);
+      final (run, at) = pages.runAround(70);
+      expect(run.length, 120);
+      expect(run[at].title, 'A70');
+      final gap = LibraryPages();
+      await gap.reset(loader(all));
+      await gap.ensure(130);
+      final (run2, at2) = gap.runAround(130);
+      expect(run2.first.title, 'A120');
+      expect(run2[at2].title, 'A130');
     });
   });
 }
