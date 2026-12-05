@@ -780,6 +780,11 @@ class JellyfinBackend extends MediaBackend {
     return Paged(items, asInt(r.data?['TotalRecordCount']) ?? items.length);
   }
 
+  /// Not checked on a real server yet (SortName is lower case; the letter
+  /// is a capital): counts only guide the search, nothing dims up front.
+  @override
+  bool exactCounts(Library library, LibraryQuery query) => false;
+
   /// `nameLessThan=X` (by sort name) with no items, just the count.
   @override
   Future<int?> countBefore(Library library, String letter,

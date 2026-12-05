@@ -1623,7 +1623,8 @@ void main() {
       expect(highlighted(tester), 'R');
       // Pages in between were never loaded as pages (the search reads
       // single items and a window, not 60-item pages).
-      expect(big.calls.where((c) => c.$3 == 60 && c.$2 >= 60 && c.$2 < 300), isEmpty,
+      // (Page 1 loads with the first screen: the page ahead.)
+      expect(big.calls.where((c) => c.$3 == 60 && c.$2 >= 120 && c.$2 < 300), isEmpty,
           reason: '${big.calls}');
       libraryScroll(tester).jumpTo(libraryScroll(tester).maxScrollExtent);
       await tester.pumpAndSettle();
@@ -1737,6 +1738,58 @@ void main() {
       await tester.pumpAndSettle();
       expect(libraryScroll(tester).pixels, 0);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets("letters that can't be counted leave the list and offer every letter", (tester) async {
+      final big = BigMusicDemo()..lettersFail = true;
+      await openBig(tester, backend: big);
+      expect(find.text(BigMusicDemo.titleAt(4)), findsOneWidget);
+      expect(column(), findsOneWidget);
+    });
+
+    testWidgets('a jump that finishes under another page neither scrolls nor takes focus', (tester) async {
+      final (_, big) = await openBig(tester);
+      big.countGate = Completer();
+      await tester.tap(letter('R'));
+      await tester.pump();
+      await tester.tap(find.text(BigMusicDemo.titleAt(4)));
+      await tester.pumpAndSettle();
+      expect(find.byType(LibraryScreen), findsNothing);
+      big.countGate!.complete();
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(libraryScroll(tester).pixels, 0);
+    });
+
+    testWidgets('the newest jump wins, whichever finishes first', (tester) async {
+      final (_, big) = await openBig(tester);
+      big.letterGates['M'] = Completer();
+      big.letterGates['R'] = Completer();
+      await tester.tap(letter('M'));
+      await tester.pump();
+      await tester.tap(letter('R'));
+      await tester.pump();
+      big.letterGates['R']!.complete();
+      await tester.pumpAndSettle();
+      big.letterGates['M']!.complete();
+      await tester.pumpAndSettle();
+      expect(topRow(tester), contains('R Album 394'));
+    });
+
+    testWidgets('the next page loads before the remote reaches it', (tester) async {
+      final (_, big) = await openBig(tester);
+      final a = tester.getTopLeft(find.text(BigMusicDemo.titleAt(0)));
+      final cols = topRow(tester).length;
+      final b = tester.getTopLeft(find.text(BigMusicDemo.titleAt(cols)));
+      final row = b.dy - a.dy;
+      // Row 11 at the top (the grid starts below the tabs): rows 11–15 on
+      // screen are page 1 (60–119); page 2 is the page ahead.
+      expect(cols, 6);
+      libraryScroll(tester).jumpTo(row * 12);
+      await tester.pumpAndSettle();
+      expect(big.calls.any((c) => c.$3 == 60 && c.$2 == 120), isTrue,
+          reason: '${big.calls.where((c) => c.$3 == 60)}');
     });
 
     testWidgets('after a resize the column still shows the top row\'s letter', (tester) async {
@@ -1895,7 +1948,8 @@ void main() {
       await tester.pumpAndSettle();
       final music = c.read(musicProvider);
       expect(music.index, 3);
-      expect(music.queue.length, 60);
+      // Page 0, and page 1 (the page ahead) once it's in.
+      expect(music.queue.length, isIn([60, 120]));
     });
 
     testWidgets('Shuffle with a filter plays up to 500 of the filtered songs', (tester) async {
@@ -7313,8 +7367,9 @@ void main() {
     expect(plex.exactCounts(music, const LibraryQuery()), isFalse);
     expect(plex.exactCounts(music, const LibraryQuery(view: LibraryView.artists)), isTrue);
     expect(plex.exactCounts(music, const LibraryQuery(view: LibraryView.tracks)), isTrue);
+    // Movies and shows weren't checked on a real server: never dimmed up front.
     const movies = Library(serverId: 'p', id: '1', title: 'Movies', kind: LibraryKind.movies);
-    expect(plex.exactCounts(movies, const LibraryQuery()), isTrue);
+    expect(plex.exactCounts(movies, const LibraryQuery()), isFalse);
     // Inexact counts: every letter is offered, nothing asked.
     uris.clear();
     expect(await plex.lettersPresent(music, query: const LibraryQuery(), total: 3000),
@@ -7342,7 +7397,9 @@ void main() {
     await jf.countBefore(music, 'R', query: const LibraryQuery(view: LibraryView.artists));
     expect(calls.last, allOf(containsPair('path', '/Artists/AlbumArtists'),
         containsPair('nameLessThan', 'R')));
-    expect(jf.exactCounts(music, const LibraryQuery()), isTrue);
+    // Not checked on a real Jellyfin yet (case of SortName vs the letter):
+    // nothing dimmed up front.
+    expect(jf.exactCounts(music, const LibraryQuery()), isFalse);
   });
 
   test('Demo lists songs and sorts by plays', () async {
@@ -8216,6 +8273,19 @@ class BigMusicDemo extends DemoBackend {
 
   /// Holds every count until completed (a jump in flight).
   Completer<void>? countGate;
+
+  /// Holds one letter's counts until completed.
+  final letterGates = <String, Completer<void>>{};
+
+  /// Counting the letters fails.
+  bool lettersFail = false;
+
+  @override
+  Future<Set<String>> lettersPresent(Library library,
+      {required LibraryQuery query, required int total}) {
+    if (lettersFail) throw const BackendException('Server unreachable');
+    return super.lettersPresent(library, query: query, total: total);
+  }
   final calls = <(LibraryView, int, int)>[];
   Object? failPagesFrom;
 
@@ -8270,6 +8340,7 @@ class BigMusicDemo extends DemoBackend {
   Future<int?> countBefore(Library library, String letter,
       {LibraryQuery query = const LibraryQuery()}) async {
     await countGate?.future;
+    await letterGates[letter]?.future;
     final n = await super.countBefore(library, letter, query: query);
     return n == null ? null : (n + countError).clamp(0, 600);
   }

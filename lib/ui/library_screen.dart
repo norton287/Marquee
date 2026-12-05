@@ -48,6 +48,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   final _starts = <String, int>{};
   String _current = '#';
 
+  /// Letters being looked for (pressed again: the same search), and the
+  /// newest jump: only it may scroll and move focus.
+  final _finding = <String, Future<int>>{};
+  int _jumpSeq = 0;
+
   /// The card or row a jump (or Left from the column) puts the remote's
   /// focus on.
   final _jumpFocus = FocusNode(debugLabel: 'letter jump target');
@@ -131,6 +136,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       _lit = null;
       _dimmed.clear();
       _starts.clear();
+      _finding.clear();
       _current = '#';
       _jumpIndex = null;
     });
@@ -149,10 +155,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       await _pages.reset((start, limit) =>
           backend.libraryItems(lib, start: start, limit: limit, query: query));
       if (!mounted || gen != _generation || !_lettersShown) return;
-      // Which letters have anything (counted once per list).
-      final lit = await backend.lettersPresent(lib,
-          query: query, total: _pages.total);
-      if (mounted && gen == _generation) setState(() => _lit = lit);
+      // Which letters have anything (counted once per list). If that fails
+      // the list still shows, with every letter offered.
+      try {
+        final lit = await backend.lettersPresent(lib,
+            query: query, total: _pages.total);
+        if (mounted && gen == _generation) setState(() => _lit = lit);
+      } catch (_) {}
     } catch (e) {
       if (!mounted || gen != _generation) return;
       setState(() => _libraryError = e);
@@ -179,6 +188,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     if (!mounted || g == null || !_scroll.hasClients || _pages.total == 0) return;
     final top = (g.indexAt(_scroll.offset + 1) + g.columns - 1)
         .clamp(0, _pages.total - 1);
+    // A page ahead, so holding Down on the remote doesn't reach grey
+    // places (they can't take focus).
+    _pages.want(top + _pages.pageSize);
     final item = _pages.at(top);
     String? letter;
     if (item != null) {
@@ -218,13 +230,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final lib = _library;
     if (lib == null || _pages.total == 0) return;
     final gen = _generation;
+    final seq = ++_jumpSeq;
     final backend = ref.read(backendsProvider)[lib.serverId]!;
     final messenger = ScaffoldMessenger.of(context);
     final tv = AppLayout.of(context).tv;
+    final query = _query, total = _pages.total;
     try {
       final start = _starts[letter] ??
-          await backend.letterStart(lib, letter,
-              query: _query, total: _pages.total);
+          await (_finding[letter] ??= backend
+              .letterStart(lib, letter, query: query, total: total)
+              .whenComplete(() {
+            if (gen == _generation) _finding.remove(letter);
+          }));
       if (!mounted || gen != _generation) return;
       _starts[letter] = start;
       final at = start.clamp(0, _pages.total - 1);
@@ -232,12 +249,24 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       if (!mounted || gen != _generation) return;
       final item = _pages.at(at);
       if (item == null) return; // the page failed (its snackbar says why)
+      if (letter != '#' && letterOf(item) != letter) {
+        setState(() => _dimmed.add(letter));
+      }
+      // Only the newest jump moves anything, and only while this page is
+      // the one on screen and (remote) the column still has the focus.
+      final inColumn = FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<LetterColumn>() !=
+          null;
+      if (seq != _jumpSeq ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          (tv && !inColumn)) {
+        return;
+      }
       final g = _geometry;
       if (g != null && _scroll.hasClients) {
         _scroll.jumpTo(g.offsetOf(at).clamp(0.0, _scroll.position.maxScrollExtent));
       }
       setState(() {
-        if (letter != '#' && letterOf(item) != letter) _dimmed.add(letter);
         _current = letterOf(item);
         _jumpIndex = at;
       });

@@ -781,10 +781,13 @@ class PlexBackend extends MediaBackend {
   }
 
   /// Verified on the owner's PMS (2026-12-04): artist and song counts are
-  /// exact, album counts aren't (B said 272 while item 272 was still "Axis").
+  /// exact, album counts aren't (B said 272 while item 272 was still
+  /// "Axis"). Movies and shows weren't checked: like albums, they never dim
+  /// a letter up front (a dimmed letter that exists can't be reached).
   @override
   bool exactCounts(Library library, LibraryQuery query) =>
-      !(library.kind == LibraryKind.music && query.view == LibraryView.items);
+      library.kind == LibraryKind.music &&
+      (query.view == LibraryView.artists || query.view == LibraryView.tracks);
 
   /// Shown first, in this order; the rest of the library's filters go
   /// under "More".

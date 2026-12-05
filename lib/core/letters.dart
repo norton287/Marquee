@@ -8,16 +8,16 @@ const List<String> letterKeys = [
   'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
 ];
 
-final _letterOrDigit = RegExp(r'[\p{L}\p{N}]', unicode: true);
-
-/// The column letter [title] sorts under: its first letter or digit
-/// (servers skip leading punctuation when sorting), capitalized, accents
-/// folded; anything not A–Z is '#'.
+/// The column letter [title] sorts under: its first character (after
+/// spaces), capitalized, accents folded; anything not A–Z is '#'. A
+/// leading bracket, quote or dot counts as '#' too: servers sort those
+/// before the digits (Plex's own jump bar files them under #), and the
+/// letter search needs the rule to agree with the server's order.
 String letterOfTitle(String title) {
-  final at = title.indexOf(_letterOrDigit);
-  if (at < 0) return '#';
+  final t = title.trimLeft();
+  if (t.isEmpty) return '#';
   final c = MediaBackend.foldAccent(
-      String.fromCharCode(title.substring(at).runes.first).toUpperCase());
+      String.fromCharCode(t.runes.first).toUpperCase());
   final u = c.length == 1 ? c.codeUnitAt(0) : 0;
   return u >= 65 && u <= 90 ? c : '#';
 }

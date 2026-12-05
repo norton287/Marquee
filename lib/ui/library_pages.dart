@@ -81,8 +81,13 @@ class LibraryPages extends ChangeNotifier {
     await (_loading[p] ?? _fetch(p));
   }
 
-  /// Failed pages may load again (after the user scrolls).
-  void retryFailed() => _failed.clear();
+  /// Failed pages may load again (after the user scrolls). The list is
+  /// told, so grey places already on screen ask again.
+  void retryFailed() {
+    if (_failed.isEmpty) return;
+    _failed.clear();
+    _notify();
+  }
 
   /// The contiguous loaded items around [index] and [index]'s place in
   /// them (a queue that plays on from a tapped song).

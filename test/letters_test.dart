@@ -15,12 +15,16 @@ MediaItem _item(String title, {String? sortTitle, String? sortName}) => MediaIte
 
 void main() {
   group('letter rule', () {
-    test('first letter, punctuation skipped, accents folded, the rest under #', () {
+    test('first letter, accents folded; digits, punctuation and other scripts under #', () {
       expect(letterOfTitle('Beatles'), 'B');
       expect(letterOfTitle('R.E.M.'), 'R');
       expect(letterOfTitle('élan'), 'E');
-      expect(letterOfTitle('...And Justice for All'), 'A');
-      expect(letterOfTitle('  "Heroes"'), 'H');
+      // Servers sort a leading bracket, quote or dot before the digits (Plex's
+      // own jump bar files them under #).
+      expect(letterOfTitle('...And Justice for All'), '#');
+      expect(letterOfTitle('"Heroes"'), '#');
+      expect(letterOfTitle("(What's the Story) Morning Glory?"), '#');
+      expect(letterOfTitle('  Beatles'), 'B');
       expect(letterOfTitle('2Pac'), '#');
       expect(letterOfTitle('東京事変'), '#');
       expect(letterOfTitle(''), '#');
@@ -128,6 +132,16 @@ void main() {
       expect(await find('A', 500), 0);
     });
 
+    test('a bracketed title first, then digits, still finds the letters', () async {
+      use([
+        "(What's the Story) Morning Glory?", '1999', '21', '4:44', '808s',
+        for (final l in letterKeys.skip(1))
+          for (var i = 0; i < 40; i++) '$l$i',
+      ]);
+      expect(await find('R', 5 + 17 * 40), 5 + 17 * 40);
+      expect(await find('R', null), 5 + 17 * 40);
+    });
+
     test('an empty letter gives where the next one starts', () async {
       use(['A1', 'B1', 'D1']);
       expect(await find('C', null), 2);
@@ -210,6 +224,16 @@ void main() {
       pages.want(70);
       await pumpEventQueue();
       expect(calls.where((c) => c.$1 == 60).length, 2);
+    });
+
+    test('retryFailed tells the list to ask again', () async {
+      final pages = LibraryPages();
+      await pages.reset(loader(all, failAt: 60));
+      await pages.ensure(70);
+      var told = 0;
+      pages.addListener(() => told++);
+      pages.retryFailed();
+      expect(told, 1);
     });
 
     test('the first page failing is the error', () async {
