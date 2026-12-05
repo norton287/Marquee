@@ -18,6 +18,7 @@ import 'package:marquee/core/car_library.dart';
 import 'package:marquee/core/car_log.dart';
 import 'package:marquee/core/car_watch.dart';
 import 'package:marquee/core/demo.dart';
+import 'package:marquee/core/letters.dart';
 import 'package:marquee/core/jellyfin.dart';
 import 'package:marquee/core/models.dart';
 import 'package:marquee/core/music_engine.dart';
@@ -5452,6 +5453,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ChoiceChip, 'All'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text(title).first, 300,
+        scrollable: find.descendant(
+            of: find.byType(LibraryScreen), matching: find.byType(Scrollable)).first);
+    await tester.ensureVisible(find.text(title).first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text(title).first);
     await tester.pumpAndSettle();
   }
@@ -6046,8 +6052,9 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
     await tester.pumpAndSettle();
     expect(find.text('Deleted Ember & Ash'), findsOneWidget);
-    // Back on the library grid, which reloaded without it.
-    expect(find.widgetWithText(ChoiceChip, 'All'), findsOneWidget);
+    // Back on the library grid (scrolled to where the movie was), which
+    // reloaded without it.
+    expect(find.byType(LibraryScreen), findsOneWidget);
     expect(find.text('Ember & Ash'), findsNothing);
     final container =
         ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
@@ -6871,6 +6878,63 @@ void main() {
     expect(cats.map((c) => c.id), ['genre', 'year']);
   });
 
+  test('Plex counts what sorts before a letter, in the same list', () async {
+    final uris = <Uri>[];
+    final dio = Dio(BaseOptions(baseUrl: 'http://h'))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+        uris.add(o.uri);
+        h.resolve(Response(requestOptions: o, data: jsonDecode(jsonEncode({
+          'MediaContainer': {'totalSize': 42, 'size': 0}})), statusCode: 200));
+      }));
+    final plex = PlexBackend(
+        const ServerConfig(id: 'p', kind: ServerKind.plex, name: 'P', baseUrl: 'http://h', token: 't'),
+        dio: dio);
+    const music = Library(serverId: 'p', id: '7', title: 'Music', kind: LibraryKind.music);
+    expect(await plex.countBefore(music, 'R',
+        query: const LibraryQuery(view: LibraryView.artists)), 42);
+    expect(uris.last.path, '/library/sections/7/all');
+    expect(uris.last.queryParameters, allOf(containsPair('type', '8'),
+        containsPair('titleSort<<', 'R'), containsPair('X-Plex-Container-Size', '0')));
+    await plex.countBefore(music, 'R', query: const LibraryQuery(
+        view: LibraryView.tracks, filters: {'genre': [FilterValue('6', 'Rock')]}));
+    expect(uris.last.queryParameters, allOf(containsPair('type', '10'),
+        containsPair('genre', '6'), containsPair('titleSort<<', 'R')));
+    // Album counts are off on real servers; the rest are exact.
+    expect(plex.exactCounts(music, const LibraryQuery()), isFalse);
+    expect(plex.exactCounts(music, const LibraryQuery(view: LibraryView.artists)), isTrue);
+    expect(plex.exactCounts(music, const LibraryQuery(view: LibraryView.tracks)), isTrue);
+    const movies = Library(serverId: 'p', id: '1', title: 'Movies', kind: LibraryKind.movies);
+    expect(plex.exactCounts(movies, const LibraryQuery()), isTrue);
+    // Inexact counts: every letter is offered, nothing asked.
+    uris.clear();
+    expect(await plex.lettersPresent(music, query: const LibraryQuery(), total: 3000),
+        letterKeys.toSet());
+    expect(uris, isEmpty);
+  });
+
+  test('Jellyfin counts what sorts before a letter, in the same list', () async {
+    final calls = <Map<String, dynamic>>[];
+    final dio = Dio(BaseOptions(baseUrl: 'http://jf'))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+        calls.add({'path': o.path, ...o.queryParameters});
+        h.resolve(Response(requestOptions: o,
+            data: jsonDecode(jsonEncode({'Items': [], 'TotalRecordCount': 17})), statusCode: 200));
+      }));
+    final jf = JellyfinBackend(
+        const ServerConfig(id: 'j', kind: ServerKind.jellyfin, name: 'J',
+            baseUrl: 'http://jf', token: 't', userId: 'u'),
+        dio: dio);
+    const music = Library(serverId: 'j', id: 'M', title: 'Music', kind: LibraryKind.music);
+    expect(await jf.countBefore(music, 'R', query: const LibraryQuery(
+        view: LibraryView.tracks, filters: {'genre': [FilterValue('g1', 'Rock')]})), 17);
+    expect(calls.last, allOf(containsPair('path', '/Items'), containsPair('includeItemTypes', 'Audio'),
+        containsPair('nameLessThan', 'R'), containsPair('limit', 0), containsPair('genreIds', 'g1')));
+    await jf.countBefore(music, 'R', query: const LibraryQuery(view: LibraryView.artists));
+    expect(calls.last, allOf(containsPair('path', '/Artists/AlbumArtists'),
+        containsPair('nameLessThan', 'R')));
+    expect(jf.exactCounts(music, const LibraryQuery()), isTrue);
+  });
+
   test('Demo lists songs and sorts by plays', () async {
     final demo = DemoBackend(demoServer);
     final music = (await demo.libraries()).firstWhere((l) => l.kind == LibraryKind.music);
@@ -7115,7 +7179,8 @@ void main() {
       'genre': [FilterValue('Comedy', 'Comedy'), FilterValue('Drama', 'Drama')],
       'year': [FilterValue('2023', '2023')],
     }));
-    expect(page.items.map((i) => i.title), ['Static Bloom', 'The Cartographer']);
+    // By sort title, as servers do: "The Cartographer" sorts as "Cartographer".
+    expect(page.items.map((i) => i.title), ['The Cartographer', 'Static Bloom']);
   });
 
   testWidgets('TV: filter the All grid by two genres and a year, then remove',

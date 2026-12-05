@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marquee/core/demo.dart';
 import 'package:marquee/core/jellyfin.dart';
 import 'package:marquee/core/letters.dart';
 import 'package:marquee/core/models.dart';
 import 'package:marquee/core/plex.dart';
+import 'package:marquee/ui/add_server_screen.dart' show demoServer;
 
 MediaItem _item(String title, {String? sortTitle, String? sortName}) => MediaItem(
     serverId: 's', id: title, kind: MediaKind.album, title: title,
@@ -126,6 +128,24 @@ void main() {
     test('an empty letter gives where the next one starts', () async {
       use(['A1', 'B1', 'D1']);
       expect(await find('C', null), 2);
+    });
+  });
+
+  group('Demo letters', () {
+    test('letterStart and lettersPresent match the list', () async {
+      final demo = DemoBackend(demoServer);
+      final music = (await demo.libraries()).firstWhere((l) => l.kind == LibraryKind.music);
+      for (final view in [LibraryView.items, LibraryView.artists, LibraryView.tracks]) {
+        final query = LibraryQuery(view: view);
+        final all = (await demo.libraryItems(music, limit: 10000, query: query)).items;
+        final present = {for (final i in all) letterOf(i)};
+        expect(await demo.lettersPresent(music, query: query, total: all.length), present,
+            reason: '$view');
+        for (final l in present.where((l) => l != '#')) {
+          expect(await demo.letterStart(music, l, query: query, total: all.length),
+              all.indexWhere((i) => letterOf(i) == l), reason: '$view $l');
+        }
+      }
     });
   });
 }

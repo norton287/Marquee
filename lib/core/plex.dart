@@ -726,6 +726,20 @@ class PlexBackend extends MediaBackend {
         LibraryKind.other => 1,
       };
 
+  /// What picks out [query]'s list in [library] (type, Unwatched,
+  /// filters), shared by a page and a count so both see the same list.
+  Map<String, dynamic> _listParams(Library library, LibraryQuery query) => {
+        'type': _typeFor(library.kind, query.view),
+        'includeCollections': 0,
+        if (query.unwatchedOnly)
+          library.kind == LibraryKind.shows ? 'unwatchedLeaves' : 'unwatched': 1,
+        // `genre=6,203`: either genre; separate keys must all match. Only
+        // the main grid is filtered (not a music library's Artists view).
+        if (query.view == LibraryView.items || query.view == LibraryView.tracks)
+          for (final e in query.filters.entries)
+            if (e.value.isNotEmpty) e.key: e.value.map((v) => v.id).join(','),
+      };
+
   @override
   Future<Paged> libraryItems(
     Library library, {
@@ -741,18 +755,10 @@ class PlexBackend extends MediaBackend {
       SortField.plays => 'viewCount',
     };
     final c = await _get('/library/sections/${library.id}/all', {
-      'type': _typeFor(library.kind, query.view),
+      ..._listParams(library, query),
       // Most played: most songs share a count; ties by title keep pages stable.
       'sort': '$sort${query.descending ? ':desc' : ''}'
           '${query.sort == SortField.plays ? ',titleSort' : ''}',
-      'includeCollections': 0,
-      if (query.unwatchedOnly)
-        library.kind == LibraryKind.shows ? 'unwatchedLeaves' : 'unwatched': 1,
-      // `genre=6,203`: either genre; separate keys must all match. Only
-      // the main grid is filtered (not a music library's Artists view).
-      if (query.view == LibraryView.items || query.view == LibraryView.tracks)
-        for (final e in query.filters.entries)
-          if (e.value.isNotEmpty) e.key: e.value.map((v) => v.id).join(','),
       'X-Plex-Container-Start': start,
       'X-Plex-Container-Size': limit,
     });
@@ -760,6 +766,25 @@ class PlexBackend extends MediaBackend {
     return Paged(
         items, asInt(c['totalSize']) ?? asInt(c['size']) ?? items.length);
   }
+
+  /// `titleSort<<X` ("sorts before X") with no items, just the count.
+  @override
+  Future<int?> countBefore(Library library, String letter,
+      {LibraryQuery query = const LibraryQuery()}) async {
+    final c = await _get('/library/sections/${library.id}/all', {
+      ..._listParams(library, query),
+      'titleSort<<': letter,
+      'X-Plex-Container-Start': 0,
+      'X-Plex-Container-Size': 0,
+    });
+    return asInt(c['totalSize']);
+  }
+
+  /// Verified on the owner's PMS (2026-12-04): artist and song counts are
+  /// exact, album counts aren't (B said 272 while item 272 was still "Axis").
+  @override
+  bool exactCounts(Library library, LibraryQuery query) =>
+      !(library.kind == LibraryKind.music && query.view == LibraryView.items);
 
   /// Shown first, in this order; the rest of the library's filters go
   /// under "More".
