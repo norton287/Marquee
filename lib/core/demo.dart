@@ -45,6 +45,10 @@ class DemoBackend extends MediaBackend {
 
   /// Entries taken out of a playlist: playlist id → entry ids.
   static final _playlistRemoved = <String, Set<String>>{};
+  static final _downloadedSubtitles = <String, List<MediaStreamInfo>>{};
+
+  /// Clears in-memory downloaded subtitles (used between widget tests).
+  static void resetSubtitles() => _downloadedSubtitles.clear();
 
   static ImageRef _pic(String seed) =>
       ImageRef('https://picsum.photos/seed/marquee-$seed/{w}/{h}');
@@ -267,7 +271,7 @@ class DemoBackend extends MediaBackend {
       genres: _genreEdits[i.id] ?? i.genres,
       people: i.people,
       addedAt: i.addedAt,
-      versions: i.versions,
+      versions: _versionsOf(i),
       chapters: i.chapters,
       markers: i.markers,
       isFavorite: _favorites.contains(i.id),
@@ -843,10 +847,38 @@ class DemoBackend extends MediaBackend {
   @override
   Future<List<Marker>> markers(MediaItem item) async => item.markers;
 
+  List<MediaVersion> _versionsOf(MediaItem i) {
+    final added = _downloadedSubtitles[i.id];
+    if (added == null || added.isEmpty) return i.versions;
+    if (i.versions.isEmpty) {
+      return [MediaVersion(id: '${i.id}-v', streams: added)];
+    }
+    final first = i.versions.first;
+    return [
+      MediaVersion(
+        id: first.id,
+        partId: first.partId,
+        partKey: first.partKey,
+        container: first.container,
+        videoCodec: first.videoCodec,
+        audioCodec: first.audioCodec,
+        width: first.width,
+        height: first.height,
+        bitrateKbps: first.bitrateKbps,
+        audioChannels: first.audioChannels,
+        hdr: first.hdr,
+        streams: [...first.streams, ...added],
+        name: first.name,
+      ),
+      ...i.versions.skip(1),
+    ];
+  }
+
   @override
   Future<PlaybackSource> playback(
       MediaItem item, PlaybackRequest request) async {
-    final v = item.versions.firstOrNull;
+    final live = _live(item);
+    final v = live.versions.firstOrNull;
     final cap = request.maxBitrateKbps;
     final fits = (cap == null ||
             (v?.bitrateKbps != null && v!.bitrateKbps! <= cap)) &&
@@ -858,7 +890,69 @@ class DemoBackend extends MediaBackend {
           : PlayMethod.directPlay,
       sessionId: 'demo',
       version: v,
+      audioStreams: v?.audio ?? const [],
+      subtitleStreams: v?.subtitles ?? const [],
     );
+  }
+
+  @override
+  bool canSearchSubtitles(MediaItem item) =>
+      item.kind == MediaKind.movie || item.kind == MediaKind.episode;
+
+  @override
+  Future<List<SubtitleCandidate>> searchSubtitles(
+    MediaItem item, {
+    required String language,
+    String? versionId,
+    String? title,
+  }) async {
+    // Japanese is left empty in the demo so "no subtitles found" is testable.
+    if (language == 'jpn') return const [];
+    final langName = languageLabel(language);
+    return [
+      SubtitleCandidate(
+        id: 'demo-sub-${item.id}-$language-1',
+        title: '${item.title} ($langName · BluRay)',
+        languageCode: language,
+        language: langName,
+        codec: 'srt',
+        provider: 'OpenSubtitles',
+        perfectMatch: true,
+        score: 98,
+      ),
+      SubtitleCandidate(
+        id: 'demo-sub-${item.id}-$language-2',
+        title: '${item.title} ($langName · SDH)',
+        languageCode: language,
+        language: langName,
+        codec: 'srt',
+        provider: 'OpenSubtitles',
+        hearingImpaired: true,
+        score: 84,
+      ),
+    ];
+  }
+
+  @override
+  Future<MediaStreamInfo?> downloadSubtitle(
+    MediaItem item,
+    SubtitleCandidate subtitle, {
+    String? versionId,
+  }) async {
+    final list = _downloadedSubtitles.putIfAbsent(item.id, () => []);
+    final existing = list.where((s) => s.id == subtitle.id).firstOrNull;
+    if (existing != null) return existing;
+    final stream = MediaStreamInfo(
+      id: subtitle.id,
+      type: StreamType.subtitle,
+      title: subtitle.language ?? languageLabel(subtitle.languageCode),
+      codec: subtitle.codec ?? 'srt',
+      language: subtitle.languageCode,
+      isExternal: true,
+      url: 'https://demo.invalid/subtitles/${subtitle.id}.srt',
+    );
+    list.add(stream);
+    return stream;
   }
 
   /// The sample library is always "at home".

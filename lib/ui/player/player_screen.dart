@@ -11,6 +11,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/backend.dart';
+import '../../core/car_log.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../music.dart';
@@ -34,6 +35,126 @@ bool get _isDesktop =>
 
 bool _real(String id) => id != 'auto' && id != 'no';
 
+/// Turns raw mpv errors (which embed full stream URLs and tokens) into clean
+/// user-facing text.
+String cleanPlayerError(String message) {
+  final lower = message.toLowerCase();
+  if (lower.startsWith('failed to open http') ||
+      lower.startsWith('tcp:') ||
+      lower.contains('://') ||
+      lower.contains('/transcode/universal/')) {
+    return 'The player couldn\'t open the video stream from the server.';
+  }
+  final scrubbed = CarLog.scrub(message).trim();
+  return scrubbed.length > 200 ? '${scrubbed.substring(0, 200)}…' : scrubbed;
+}
+
+/// Video player engine behind [PlayerScreen]; swapped in widget tests so
+/// player flows can be driven without libmpv.
+abstract class VideoPlayer {
+  Stream<Duration> get position;
+  Stream<Duration> get buffer;
+  Stream<Duration> get duration;
+  Stream<bool> get playing;
+  Stream<bool> get buffering;
+  Stream<double> get volume;
+  Stream<Tracks> get tracks;
+  Stream<Track> get track;
+  Stream<bool> get completed;
+  Stream<String> get error;
+
+  Future<void> open(String url,
+      {Map<String, String>? headers, Duration? start});
+  Future<void> play();
+  Future<void> pause();
+  Future<void> playOrPause();
+  Future<void> seek(Duration to);
+  Future<void> setRate(double rate);
+  Future<void> setVolume(double volume);
+  Future<void> setAudioTrack(AudioTrack track);
+  Future<void> setSubtitleTrack(SubtitleTrack track);
+  Widget buildVideo(BoxFit fit);
+  Future<void> dispose();
+}
+
+class MediaKitVideoPlayer implements VideoPlayer {
+  MediaKitVideoPlayer()
+      : _player = Player(
+          configuration: const PlayerConfiguration(
+            title: ClientInfo.product,
+            bufferSize: 64 * 1024 * 1024,
+          ),
+        ) {
+    _video = VideoController(_player);
+  }
+
+  final Player _player;
+  late final VideoController _video;
+
+  @override
+  Stream<Duration> get position => _player.stream.position;
+  @override
+  Stream<Duration> get buffer => _player.stream.buffer;
+  @override
+  Stream<Duration> get duration => _player.stream.duration;
+  @override
+  Stream<bool> get playing => _player.stream.playing;
+  @override
+  Stream<bool> get buffering => _player.stream.buffering;
+  @override
+  Stream<double> get volume => _player.stream.volume;
+  @override
+  Stream<Tracks> get tracks => _player.stream.tracks;
+  @override
+  Stream<Track> get track => _player.stream.track;
+  @override
+  Stream<bool> get completed => _player.stream.completed;
+  @override
+  Stream<String> get error => _player.stream.error;
+
+  @override
+  Future<void> open(String url,
+          {Map<String, String>? headers, Duration? start}) =>
+      _player.open(Media(
+        url,
+        httpHeaders: (headers == null || headers.isEmpty) ? null : headers,
+        start: start,
+      ));
+
+  @override
+  Future<void> play() => _player.play();
+  @override
+  Future<void> pause() => _player.pause();
+  @override
+  Future<void> playOrPause() => _player.playOrPause();
+  @override
+  Future<void> seek(Duration to) => _player.seek(to);
+  @override
+  Future<void> setRate(double rate) => _player.setRate(rate);
+  @override
+  Future<void> setVolume(double volume) => _player.setVolume(volume);
+  @override
+  Future<void> setAudioTrack(AudioTrack track) => _player.setAudioTrack(track);
+  @override
+  Future<void> setSubtitleTrack(SubtitleTrack track) =>
+      _player.setSubtitleTrack(track);
+
+  @override
+  Widget buildVideo(BoxFit fit) => Video(
+        controller: _video,
+        controls: NoVideoControls,
+        fit: fit,
+        fill: Colors.black,
+      );
+
+  @override
+  Future<void> dispose() => _player.dispose();
+}
+
+/// Makes the video player [PlayerScreen] plays through (tests swap in a fake).
+final videoPlayerFactoryProvider =
+    Provider<VideoPlayer Function()>((_) => MediaKitVideoPlayer.new);
+
 /// Full-screen video playback: direct play first, transcode on request or as
 /// a fallback, with resume, tracks, chapters, intro skipping, up-next and
 /// picture in picture.
@@ -46,15 +167,17 @@ class PlayerScreen extends ConsumerStatefulWidget {
 }
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen> {
-  late final Player _player;
-  late final VideoController _video;
+  late final VideoPlayer _player;
   late final ProviderContainer _container;
   late final bool _tv;
-  final Floating? _floating = _isAndroid ? Floating() : null;
+  late final Floating? _floating;
 
   final _subs = <StreamSubscription<dynamic>>[];
   final _rootFocus = FocusNode(debugLabel: 'player');
   final _playFocus = FocusNode(debugLabel: 'play-pause');
+
+  /// "Try again" on the error screen: the remote starts there.
+  final _retryFocus = FocusNode(debugLabel: 'error: try again');
   // The Up next card's buttons: explicit routes to and from them, since the
   // geometric search lost the remote near them (TV, 2026-11-30).
   final _nextPlayFocus = FocusNode(debugLabel: 'up next: play now');
@@ -85,7 +208,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// An audio/subtitle, quality or chapter panel is up. The controls stay put
   /// meanwhile: hiding them pulls focus back to the player, which would take
   /// it out of the panel and leave the remote seeking the video instead.
-  bool _panelOpen = false;
+  int _openPanels = 0;
+  bool get _panelOpen => _openPanels > 0;
   bool _defaultsApplied = false;
   int _generation = 0;
 
@@ -148,13 +272,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         .read(settingsProvider)
         .maxBitrateFor(local: _backend?.isLocal ?? true);
     _tv = ref.read(tvProvider);
-    _player = Player(
-      configuration: const PlayerConfiguration(
-        title: ClientInfo.product,
-        bufferSize: 64 * 1024 * 1024,
-      ),
-    );
-    _video = VideoController(_player);
+    _floating = _isAndroid && !_tv ? Floating() : null;
+    _player = ref.read(videoPlayerFactoryProvider)();
     _listen();
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
@@ -176,28 +295,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
     }
     if (_floating != null && !_tv) {
-      try {
-        final ok = await _floating.isPipAvailable;
-        if (mounted) setState(() => _pipAvailable = ok);
-      } catch (_) {}
+      unawaited(() async {
+        try {
+          final ok = await _floating.isPipAvailable;
+          if (mounted) setState(() => _pipAvailable = ok);
+        } catch (_) {}
+      }());
     }
     await _load();
   }
 
   void _listen() {
-    final s = _player.stream;
     _subs.addAll([
-      s.position.listen((p) {
+      _player.position.listen((p) {
         // While (re)opening, mpv reports zero; keep showing the resume point.
         if (_loading && p == Duration.zero) return;
         _position.value = p;
         _tick(p);
       }),
-      s.buffer.listen((b) => _buffer.value = b),
-      s.duration.listen((d) {
+      _player.buffer.listen((b) => _buffer.value = b),
+      _player.duration.listen((d) {
         if (mounted && d > Duration.zero) setState(() => _duration = d);
       }),
-      s.playing.listen((v) {
+      _player.playing.listen((v) {
         if (!mounted || v == _playing) return;
         setState(() => _playing = v);
         if (_source != null && !_loading) {
@@ -206,22 +326,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _armPip();
         v ? _armHide() : _hideTimer?.cancel();
       }),
-      s.buffering.listen((v) {
+      _player.buffering.listen((v) {
         if (mounted) setState(() => _buffering = v);
       }),
-      s.volume.listen((v) => _volume = v),
-      s.tracks.listen((t) {
+      _player.volume.listen((v) => _volume = v),
+      _player.tracks.listen((t) {
         if (!mounted) return;
         setState(() => _tracks = t);
         _applyDefaults();
       }),
-      s.track.listen((t) {
+      _player.track.listen((t) {
         if (mounted) setState(() => _track = t);
       }),
-      s.completed.listen((done) {
+      _player.completed.listen((done) {
         if (done) _onCompleted();
       }),
-      s.error.listen(_onPlayerError),
+      _player.error.listen(_onPlayerError),
     ]);
   }
 
@@ -236,12 +356,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final backend = _backend;
     _reportTimer?.cancel();
     _failTimer?.cancel();
+    final hadError = _error != null;
     setState(() {
       _loading = true;
       _error = null;
       _defaultsApplied = false;
       _duration = Duration.zero;
     });
+    // The error screen's buttons are going: give the remote back to the
+    // player instead of leaving it on nothing.
+    if (hadError) _rootFocus.requestFocus();
     try {
       if (backend == null) throw StateError('That server was removed');
       if (!_detailLoaded) {
@@ -252,13 +376,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _detailLoaded = true;
         unawaited(_loadExtras(backend, _item));
       }
+      final prev = _source;
+      if (prev != null) {
+        _source = null;
+        try {
+          await backend.reportProgress(
+              _item, prev, at ?? _position.value, PlayState.stopped);
+        } catch (_) {}
+        if (!mounted || gen != _generation) return;
+      }
       final settings = ref.read(settingsProvider);
-      // A limit or a forced transcode means the server may pick the tracks;
-      // apply the language preferences up front so nothing unwanted gets
-      // burned in. (A file that fits still direct plays; then the player
-      // applies them instead.)
-      final transcoding = _maxBitrate != null || _forceTranscode;
       final v = _version;
+      // A limit, SDR conversion or a forced transcode means the server may pick
+      // the tracks; apply the language preferences up front so nothing unwanted
+      // gets burned in. (A file that fits still direct plays; then the player
+      // applies them instead.)
+      final transcoding = _maxBitrate != null ||
+          _forceTranscode ||
+          (!settings.allowHdr && (v?.beyondHd ?? false));
       final audioId = _audioId ??
           (transcoding && settings.audioLanguage != null
               ? v?.audio
@@ -303,16 +438,34 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           start = Duration.zero;
         }
       }
+      var resolvedSubtitleId = subtitleId;
+      if (resolvedSubtitleId != null &&
+          resolvedSubtitleId.isNotEmpty &&
+          source.method == PlayMethod.transcode &&
+          !source.subtitleStreams.any((s) => s.id == resolvedSubtitleId)) {
+        resolvedSubtitleId = '';
+        _showFlash('That subtitle is no longer available');
+      }
+      if (source.version != null &&
+          _item.versions.any((ver) => ver.id == source.version!.id)) {
+        _item = _item.copyWith(versions: [
+          for (final ver in _item.versions)
+            ver.id == source.version!.id ? source.version! : ver,
+        ]);
+      }
       _firstLoad = false;
       _source = source;
       _audioId = audioId;
-      _subtitleId = subtitleId;
+      _subtitleId = resolvedSubtitleId;
       _position.value = start;
-      await _player.open(Media(
+      // Drop any error emitted by the just-stopped stream before opening the
+      // replacement one.
+      _failTimer?.cancel();
+      await _player.open(
         source.url,
-        httpHeaders: source.headers.isEmpty ? null : source.headers,
+        headers: source.headers.isEmpty ? null : source.headers,
         start: start > Duration.zero ? start : null,
-      ));
+      );
       await _player.setRate(_rate);
       if (!mounted || gen != _generation) return;
       setState(() => _loading = false);
@@ -327,8 +480,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           _error = e;
           _loading = false;
         });
+        _focusError();
       }
     }
+  }
+
+  /// The error screen draws inside the player's own focus node, which
+  /// already has focus, so its button's autofocus never fires: hand the
+  /// remote to "Try again" once it is built (TV: the buttons were dead).
+  void _focusError() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _error != null) _retryFocus.requestFocus();
+    });
   }
 
   Future<void> _loadExtras(MediaBackend backend, MediaItem item) async {
@@ -353,7 +516,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _onPlayerError(String message) {
     if (!mounted) return;
-    debugPrint('player: $message');
+    debugPrint('player: ${CarLog.scrub(message)}');
     // mpv reports recoverable hiccups here too (a missing audio device, one
     // undecodable track). Give the file a few seconds to start before
     // deciding it really failed.
@@ -380,7 +543,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _showFlash('Direct play failed — transcoding instead');
       _load(at: _position.value);
     } else {
-      setState(() => _error = StateError(message));
+      setState(() => _error = StateError(cleanPlayerError(message)));
+      _focusError();
     }
   }
 
@@ -396,13 +560,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final settings = ref.read(settingsProvider);
 
     if (source.method == PlayMethod.transcode) {
-      // A text subtitle the server delivers next to the transcoded video.
-      final chosen = source.subtitleStreams
-          .where((s) => s.id == _subtitleId && s.url != null)
-          .firstOrNull;
-      if (chosen != null) {
-        _player.setSubtitleTrack(SubtitleTrack.uri(chosen.url!,
-            title: chosen.title, language: chosen.language));
+      // A text subtitle the server delivers next to the transcoded video
+      // (Jellyfin); Plex burns its choice into the video stream instead.
+      if (!source.burnsSubtitles) {
+        final chosen = source.subtitleStreams
+            .where((s) => s.id == _subtitleId && s.url != null)
+            .firstOrNull;
+        if (chosen != null) {
+          _player.setSubtitleTrack(SubtitleTrack.uri(chosen.url!,
+              title: chosen.title, language: chosen.language));
+        }
       }
       return;
     }
@@ -681,6 +848,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   void _hideControls() {
+    // The error screen keeps the remote on its buttons.
+    if (_error != null) return;
     if (!mounted || !_controls || _panelOpen) return;
     setState(() => _controls = false);
     // A focused Up next button keeps the remote (it stays on screen).
@@ -707,6 +876,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    // Error screen: arrows move between its buttons and OK presses them;
+    // the player's skip/play shortcuts used to swallow both (TV).
+    if (_error != null) {
+      if (key == LogicalKeyboardKey.mediaStop ||
+          key == LogicalKeyboardKey.escape) {
+        _close();
+        return KeyEventResult.handled;
+      }
+      // Nothing focused yet (e.g. a tap moved it): any key finds the button.
+      if (_rootFocus.hasPrimaryFocus) {
+        _retryFocus.requestFocus();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
     final repeat = event is KeyRepeatEvent;
 
     if (key == LogicalKeyboardKey.space ||
@@ -922,6 +1106,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _buffer.dispose();
     _rootFocus.dispose();
     _playFocus.dispose();
+    _retryFocus.dispose();
     _nextPlayFocus.dispose();
     _nextDismissFocus.dispose();
     super.dispose();
@@ -931,12 +1116,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final video = Video(
-      controller: _video,
-      controls: NoVideoControls,
-      fit: _fit,
-      fill: Colors.black,
-    );
+    final video = _player.buildVideo(_fit);
     final full = PopScope(
       // On a TV, Back first puts the controls away.
       canPop: !(_tv && _controls && _playing),
@@ -1007,7 +1187,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
     return Scaffold(
       backgroundColor: Colors.black,
-      body: _floating != null
+      body: _floating != null && _pipAvailable
           ? PiPSwitcher(
               floating: _floating,
               childWhenDisabled: full,
@@ -1036,7 +1216,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 Text('Can\'t play this',
                     style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 8),
-                Text(friendlyError(_error!),
+                Text(CarLog.scrub(friendlyError(_error!)),
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: Palette.muted)),
                 const SizedBox(height: 20),
@@ -1046,6 +1226,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   alignment: WrapAlignment.center,
                   children: [
                     FilledButton(
+                      focusNode: _retryFocus,
                       autofocus: true,
                       onPressed: () => _load(at: _position.value),
                       child: const Text('Try again'),
@@ -1384,13 +1565,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Future<void> _openPanel(WidgetBuilder builder) async {
     _hideTimer?.cancel();
-    _panelOpen = true;
+    _openPanels++;
     try {
       await showPanel<void>(context, builder: builder);
     } finally {
-      _panelOpen = false;
-      // Closing the panel hands focus back to the button that opened it.
-      _showControls();
+      _openPanels--;
+      // Closing the panel hands focus back to the button that opened it
+      // (unless another panel immediately took its place).
+      if (!_panelOpen) _showControls();
     }
   }
 
@@ -1408,6 +1590,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         ? source.subtitleStreams.any((s) => s.id == _subtitleId)
         : subs.any((t) => t.id == _track.subtitle.id) ||
             sidecars.any((s) => s.url == _track.subtitle.id);
+    final noSubtitles = transcoding
+        ? source.subtitleStreams.isEmpty
+        : (subs.isEmpty && sidecars.isEmpty);
     _openPanel(
       (_) => OptionPanel(
         title: 'Audio and subtitles',
@@ -1420,6 +1605,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 selected: s.id == _audioId ||
                     (_audioId == null && (s.selected || s.isDefault)),
                 onTap: () => _pick(() {
+                  final already = s.id == _audioId ||
+                      (_audioId == null && (s.selected || s.isDefault));
+                  if (already) return;
                   _audioId = s.id;
                   _load(at: _position.value);
                 }),
@@ -1435,7 +1623,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 ].join(' · '),
                 selected: _track.audio.id == t.id ||
                     (_track.audio.id == 'auto' && t == audio.first),
-                onTap: () => _pick(() => _player.setAudioTrack(t)),
+                onTap: () => _pick(() {
+                  final already = _track.audio.id == t.id ||
+                      (_track.audio.id == 'auto' && t == audio.first);
+                  if (!already) _player.setAudioTrack(t);
+                }),
               ),
           const OptionHeading('Subtitles'),
           if (transcoding) ...[
@@ -1444,6 +1636,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               autofocus: !subtitleOn,
               selected: (_subtitleId ?? '').isEmpty,
               onTap: () => _pick(() {
+                if ((_subtitleId ?? '').isEmpty) return;
                 _subtitleId = '';
                 _player.setSubtitleTrack(SubtitleTrack.no());
                 _load(at: _position.value);
@@ -1455,6 +1648,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 autofocus: s.id == _subtitleId,
                 selected: s.id == _subtitleId,
                 onTap: () => _pick(() {
+                  if (s.id == _subtitleId) return;
                   _subtitleId = s.id;
                   _load(at: _position.value);
                 }),
@@ -1464,8 +1658,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               label: 'Off',
               autofocus: !subtitleOn,
               selected: _track.subtitle.id == 'no',
-              onTap: () =>
-                  _pick(() => _player.setSubtitleTrack(SubtitleTrack.no())),
+              onTap: () => _pick(() {
+                if (_track.subtitle.id != 'no') {
+                  _player.setSubtitleTrack(SubtitleTrack.no());
+                }
+              }),
             ),
             for (final t in subs)
               OptionTile(
@@ -1473,7 +1670,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 detail: t.codec?.toUpperCase(),
                 autofocus: _track.subtitle.id == t.id,
                 selected: _track.subtitle.id == t.id,
-                onTap: () => _pick(() => _player.setSubtitleTrack(t)),
+                onTap: () => _pick(() {
+                  if (_track.subtitle.id != t.id) _player.setSubtitleTrack(t);
+                }),
               ),
             for (final s in sidecars)
               OptionTile(
@@ -1481,14 +1680,136 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 detail: 'External',
                 autofocus: _track.subtitle.id == s.url,
                 selected: _track.subtitle.id == s.url,
-                onTap: () => _pick(() => _player.setSubtitleTrack(
-                    SubtitleTrack.uri(s.url!,
-                        title: s.title, language: s.language))),
+                onTap: () => _pick(() {
+                  if (_track.subtitle.id == s.url) return;
+                  _player.setSubtitleTrack(SubtitleTrack.uri(s.url!,
+                      title: s.title, language: s.language));
+                }),
               ),
           ],
+          if (noSubtitles)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 4, 16, 6),
+              child: Text(
+                'No subtitles on this video',
+                style: TextStyle(color: Palette.muted, fontSize: 13),
+              ),
+            ),
+          if (_backend?.canSearchSubtitles(_item) ?? false)
+            OptionTile(
+              label: 'Search for subtitles…',
+              leadingIcon: Icons.search_rounded,
+              selected: false,
+              onTap: () => _pick(_openSubtitleSearch),
+            ),
         ],
       ),
     );
+  }
+
+  Future<void> _openSubtitleSearch() async {
+    final backend = _backend;
+    if (backend == null) return;
+    final targetId = _item.id;
+    final shouldResume = _playing || _loading;
+    final versionId = (_source?.version ?? _version)?.id;
+    _hideTimer?.cancel();
+    _openPanels++;
+    await _player.pause();
+    final settings = ref.read(settingsProvider);
+    final initialLang =
+        settings.subtitleLanguage ?? settings.audioLanguage ?? 'eng';
+    MediaStreamInfo? chosen;
+    try {
+      if (!mounted || _item.id != targetId) return;
+      chosen = await showPanel<MediaStreamInfo>(
+        context,
+        width: 440,
+        builder: (_) => SubtitleSearchPanel(
+          backend: backend,
+          item: _item,
+          versionId: versionId,
+          initialLanguage: initialLang,
+        ),
+      );
+    } finally {
+      _openPanels--;
+    }
+    if (!mounted || _item.id != targetId) return;
+    if (chosen == null) {
+      if (shouldResume && _error == null) await _player.play();
+      if (!_panelOpen) _showControls();
+      return;
+    }
+    try {
+      final refreshed = await backend.item(_item.id, kind: _item.kind);
+      if (!mounted || _item.id != targetId) return;
+      _item = refreshed;
+    } catch (_) {
+      // Keep the newly downloaded stream on the active version even if the
+      // metadata refresh hiccupped, so transcode reloads still see it.
+      final v = _version;
+      if (v != null && !v.streams.any((s) => s.id == chosen!.id)) {
+        final patched = MediaVersion(
+          id: v.id,
+          partId: v.partId,
+          partKey: v.partKey,
+          container: v.container,
+          videoCodec: v.videoCodec,
+          audioCodec: v.audioCodec,
+          width: v.width,
+          height: v.height,
+          bitrateKbps: v.bitrateKbps,
+          audioChannels: v.audioChannels,
+          hdr: v.hdr,
+          streams: [...v.streams, chosen],
+          name: v.name,
+        );
+        _item = _item.copyWith(versions: [
+          for (final ver in _item.versions) ver.id == v.id ? patched : ver,
+        ]);
+      }
+    }
+    if (!mounted || _item.id != targetId) return;
+    final currentSource = _source;
+    if (currentSource != null &&
+        currentSource.method != PlayMethod.transcode &&
+        chosen.url != null) {
+      final updatedSubs = [
+        ...currentSource.subtitleStreams,
+        if (!currentSource.subtitleStreams.any((s) => s.id == chosen!.id))
+          chosen,
+      ];
+      setState(() {
+        _source = PlaybackSource(
+          url: currentSource.url,
+          headers: currentSource.headers,
+          method: currentSource.method,
+          sessionId: currentSource.sessionId,
+          version: _version ?? currentSource.version,
+          mediaSourceId: currentSource.mediaSourceId,
+          audioStreams: currentSource.audioStreams,
+          subtitleStreams: _version?.subtitles ?? updatedSubs,
+          burnsSubtitles: currentSource.burnsSubtitles,
+        );
+      });
+      await _player.setSubtitleTrack(SubtitleTrack.uri(
+        chosen.url!,
+        title: chosen.title,
+        language: chosen.language,
+      ));
+      if (shouldResume && _error == null) await _player.play();
+      _showFlash('Subtitles: ${chosen.title}');
+      if (!_panelOpen) _showControls();
+    } else {
+      _subtitleId = chosen.id;
+      _showFlash('Subtitles: ${chosen.title}');
+      await _load(at: _position.value);
+      if (!shouldResume && mounted && _item.id == targetId) {
+        await _player.pause();
+      }
+      if (!_panelOpen) _showControls();
+    }
   }
 
   void _openSettings() {

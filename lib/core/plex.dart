@@ -228,8 +228,11 @@ class PlexAccount {
 // ---------------------------------------------------------------------------
 
 class PlexBackend extends MediaBackend {
-  PlexBackend(this.config, {Dio? dio})
-      : _dio = dio ??
+  PlexBackend(
+    this.config, {
+    Dio? dio,
+    this.subtitlePollDelay = const Duration(milliseconds: 750),
+  }) : _dio = dio ??
             Dio(BaseOptions(
               baseUrl: config.baseUrl,
               connectTimeout: const Duration(seconds: 8),
@@ -243,6 +246,7 @@ class PlexBackend extends MediaBackend {
   @override
   final ServerConfig config;
   final Dio _dio;
+  final Duration subtitlePollDelay;
   Dio? _discoverDio;
 
   String get _base => config.baseUrl;
@@ -440,6 +444,7 @@ class PlexBackend extends MediaBackend {
         isDefault: asBool(s['default']),
         isForced: asBool(s['forced']),
         isExternal: key != null,
+        isTransient: asBool(s['transient']),
         selected: asBool(s['selected']),
         channels: asInt(s['channels']),
         url: key == null ? null : '$_base$key?X-Plex-Token=$_token',
@@ -1022,15 +1027,74 @@ class PlexBackend extends MediaBackend {
     }
 
     // The transcoder reads its audio/subtitle choice from the part.
-    if (v.partId != null &&
+    var activeV = v;
+    MediaVersion pickRefreshed(MediaItem refreshed) =>
+        refreshed.versions
+            .where((ver) => ver.id == activeV.id)
+            .firstOrNull ??
+        (mediaIndex < refreshed.versions.length
+            ? refreshed.versions[mediaIndex]
+            : activeV);
+    if (activeV.partId != null &&
         (request.audioStreamId != null || request.subtitleStreamId != null)) {
-      await _dio.put<dynamic>('/library/parts/${v.partId}', queryParameters: {
-        'audioStreamID': ?request.audioStreamId,
-        if (request.subtitleStreamId != null)
-          'subtitleStreamID':
-              request.subtitleStreamId!.isEmpty ? 0 : request.subtitleStreamId,
-        'allParts': 1,
-      });
+      try {
+        await _dio.put<dynamic>('/library/parts/${activeV.partId}',
+            queryParameters: {
+              'audioStreamID': ?request.audioStreamId,
+              if (request.subtitleStreamId != null)
+                'subtitleStreamID': request.subtitleStreamId!.isEmpty
+                    ? 0
+                    : request.subtitleStreamId,
+              'allParts': 1,
+            });
+        // Clearing subtitles deletes any `transient="1"` stream on PMS;
+        // refresh the part so the player never offers a vanished stream ID.
+        if (request.subtitleStreamId == '' &&
+            activeV.subtitles.any((s) => s.isTransient)) {
+          try {
+            activeV = pickRefreshed(await this.item(item.id));
+          } catch (_) {}
+        }
+      } on DioException catch (e) {
+        final missingSub = e.response?.statusCode == 400 &&
+            (request.subtitleStreamId?.isNotEmpty ?? false);
+        if (!missingSub) rethrow;
+        try {
+          activeV = pickRefreshed(await this.item(item.id));
+        } catch (_) {}
+        if (activeV.streams.any((s) => s.id == request.subtitleStreamId)) {
+          activeV = MediaVersion(
+            id: activeV.id,
+            partId: activeV.partId,
+            partKey: activeV.partKey,
+            container: activeV.container,
+            videoCodec: activeV.videoCodec,
+            audioCodec: activeV.audioCodec,
+            width: activeV.width,
+            height: activeV.height,
+            bitrateKbps: activeV.bitrateKbps,
+            audioChannels: activeV.audioChannels,
+            hdr: activeV.hdr,
+            streams: [
+              for (final s in activeV.streams)
+                if (s.id != request.subtitleStreamId) s,
+            ],
+            name: activeV.name,
+          );
+        }
+        if (activeV.partId != null) {
+          final validAudio = request.audioStreamId != null &&
+                  activeV.audio.any((a) => a.id == request.audioStreamId)
+              ? request.audioStreamId
+              : null;
+          await _dio.put<dynamic>('/library/parts/${activeV.partId}',
+              queryParameters: {
+                'audioStreamID': ?validAudio,
+                'subtitleStreamID': 0,
+                'allParts': 1,
+              });
+        }
+      }
     }
     final kbps = request.sdrOnly && (cap == null || cap > 20000)
         ? 20000
@@ -1072,15 +1136,21 @@ class PlexBackend extends MediaBackend {
       ...ClientInfo.plexHeaders,
       'X-Plex-Token': _token,
     }..remove('Accept');
+    // Register the transcode decision first: without it, PMS denies a second
+    // start.m3u8 (400 "session lacking decision") when switching tracks or
+    // quality mid-playback.
+    await _dio.get<dynamic>('/video/:/transcode/universal/decision',
+        queryParameters: q);
     return PlaybackSource(
       url: Uri.parse('$_base/video/:/transcode/universal/start.m3u8')
           .replace(queryParameters: q)
           .toString(),
       method: PlayMethod.transcode,
       sessionId: session,
-      version: v,
-      audioStreams: v.audio,
-      subtitleStreams: v.subtitles,
+      version: activeV,
+      audioStreams: activeV.audio,
+      subtitleStreams: activeV.subtitles,
+      burnsSubtitles: true,
     );
   }
 
@@ -1096,8 +1166,14 @@ class PlexBackend extends MediaBackend {
       'X-Plex-Session-Identifier': source.sessionId,
     });
     if (state == PlayState.stopped && source.method == PlayMethod.transcode) {
-      await _dio.get<dynamic>('/video/:/transcode/universal/stop',
-          queryParameters: {'session': source.sessionId});
+      try {
+        await _dio.get<dynamic>('/video/:/transcode/universal/stop',
+            queryParameters: {'session': source.sessionId});
+      } on DioException catch (e) {
+        // timeline(state=stopped) already whacks the session on PMS 1.43, so
+        // /stop often answers 404 right after.
+        if (e.response?.statusCode != 404) rethrow;
+      }
     }
   }
 
@@ -1108,6 +1184,123 @@ class PlexBackend extends MediaBackend {
             'identifier': 'com.plexapp.plugins.library',
             'key': item.id,
           });
+
+  // -- on-demand subtitles --------------------------------------------------
+
+  @override
+  bool canSearchSubtitles(MediaItem item) =>
+      !item.external &&
+      (item.kind == MediaKind.movie || item.kind == MediaKind.episode);
+
+  @override
+  Future<List<SubtitleCandidate>> searchSubtitles(
+    MediaItem item, {
+    required String language,
+    String? versionId,
+    String? title,
+  }) async {
+    final Map<String, dynamic> c;
+    try {
+      c = await _get('/library/metadata/${item.id}/subtitles', {
+        'language': iso639_1(language),
+        'hearingImpaired': 0,
+        'forced': 0,
+        'mediaItemID': ?versionId,
+        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+      });
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      if (code == 401 || code == 403) {
+        throw const BackendException(
+            'Plex refused subtitle search for this account.');
+      }
+      rethrow;
+    }
+    final out = <SubtitleCandidate>[
+      for (final raw in (c['Stream'] as List?) ?? const [])
+        if (raw is Map && raw['key'] is String)
+          SubtitleCandidate(
+            id: raw['key'] as String,
+            title: '${raw['title'] ?? raw['displayTitle'] ?? 'Subtitles'}',
+            languageCode:
+                '${raw['languageCode'] ?? raw['languageTag'] ?? language}',
+            language: raw['language'] as String?,
+            codec: (raw['codec'] ?? raw['format']) as String?,
+            provider: raw['providerTitle'] as String?,
+            hearingImpaired: asBool(raw['hearingImpaired']),
+            forced: asBool(raw['forced']),
+            perfectMatch: asBool(raw['perfectMatch']),
+            score: asDouble(raw['score']),
+          ),
+    ];
+    out.sort((a, b) {
+      final pm = (b.perfectMatch ? 1 : 0).compareTo(a.perfectMatch ? 1 : 0);
+      if (pm != 0) return pm;
+      return (b.score ?? 0).compareTo(a.score ?? 0);
+    });
+    return out;
+  }
+
+  @override
+  Future<MediaStreamInfo?> downloadSubtitle(
+    MediaItem item,
+    SubtitleCandidate subtitle, {
+    String? versionId,
+  }) async {
+    MediaVersion? pickVersion(MediaItem it) =>
+        it.versions.where((v) => v.id == versionId).firstOrNull ??
+        it.versions.firstOrNull;
+    var baseline = item;
+    if (pickVersion(baseline)?.streams.isEmpty ?? true) {
+      try {
+        baseline = await this.item(item.id, kind: item.kind);
+      } catch (_) {}
+    }
+    final beforeIds = {
+      for (final s
+          in pickVersion(baseline)?.subtitles ?? const <MediaStreamInfo>[])
+        s.id,
+    };
+    try {
+      await _dio.put<dynamic>(
+        '/library/metadata/${item.id}/subtitles',
+        queryParameters: {
+          'key': subtitle.id,
+          'codec': ?subtitle.codec,
+          'language': subtitle.languageCode,
+          'hearingImpaired': subtitle.hearingImpaired ? 1 : 0,
+          'forced': subtitle.forced ? 1 : 0,
+          'providerTitle': ?subtitle.provider,
+          'mediaItemID': ?versionId,
+          'transient': 0,
+        },
+      );
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      if (code == 401 || code == 403) {
+        throw const BackendException(
+            'Plex refused to download subtitles for this account.');
+      }
+      rethrow;
+    }
+    // PMS downloads on-demand subtitles asynchronously; poll the item until
+    // the new stream appears on the part (matching Plex Web's behaviour).
+    for (var attempt = 0; attempt < 24; attempt++) {
+      if (attempt > 0 && subtitlePollDelay > Duration.zero) {
+        await Future<void>.delayed(subtitlePollDelay);
+      }
+      final fresh = await this.item(item.id, kind: item.kind);
+      final subs = pickVersion(fresh)?.subtitles ?? const [];
+      final byKey = subs
+          .where((s) => (s.url ?? '').contains('${subtitle.id}?'))
+          .firstOrNull;
+      if (byKey != null) return byKey;
+      final added = subs.where((s) => !beforeIds.contains(s.id)).firstOrNull;
+      if (added != null) return added;
+    }
+    throw const BackendException(
+        'Plex didn\'t finish downloading that subtitle in time.');
+  }
 
   // -- managing items -------------------------------------------------------
 

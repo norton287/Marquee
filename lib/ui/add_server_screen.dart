@@ -441,25 +441,31 @@ class _PlexProfileDialogState extends ConsumerState<_PlexProfileDialog> {
       actions: [
         if (pinTarget != null) ...[
           TextButton(
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                      _pinTarget = null;
-                      _error = null;
-                    }),
+            onPressed: () {
+              if (_busy) return;
+              setState(() {
+                _pinTarget = null;
+                _error = null;
+              });
+            },
             child: const Text('Back'),
           ),
           FilledButton(
-            onPressed: _busy
-                ? null
-                : () => _pick(pinTarget, pin: _pinController.text.trim()),
+            // Never disabled while switching: a disabled button drops the
+            // remote's focus, leaving nothing focused if the PIN is wrong.
+            onPressed: () {
+              if (!_busy) _pick(pinTarget, pin: _pinController.text.trim());
+            },
             child: Text(_busy ? 'Switching…' : 'Continue'),
           ),
         ] else ...[
           if (_error != null && users == null)
-            TextButton(onPressed: _load, child: const Text('Retry')),
+            TextButton(
+                autofocus: true, onPressed: _load, child: const Text('Retry')),
           TextButton(
-            onPressed: _busy ? null : () => Navigator.pop(context),
+            onPressed: () {
+              if (!_busy) Navigator.pop(context);
+            },
             child: const Text('Close'),
           ),
         ],

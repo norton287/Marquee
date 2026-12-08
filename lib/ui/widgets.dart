@@ -898,7 +898,12 @@ class MessageView extends StatelessWidget {
               ],
               if (action != null) ...[
                 const SizedBox(height: 20),
-                FilledButton(onPressed: onAction, child: Text(action!)),
+                // The remote starts here: an error usually replaces a
+                // spinner, so nothing else on the page holds focus (TV).
+                FilledButton(
+                    autofocus: true,
+                    onPressed: onAction,
+                    child: Text(action!)),
               ],
             ],
           ),
@@ -920,6 +925,108 @@ class Loading extends StatelessWidget {
       );
 }
 
+// ---------------------------------------------------------------------------
+// TV focus trap for modal overlays
+// ---------------------------------------------------------------------------
+
+/// Traps remote focus inside [child] while it is mounted.
+///
+/// On TV a background page can autofocus over an open dialog while it loads
+/// (Home's Resume, a library grid, …), leaving nothing in the modal focused
+/// so the remote can't click any of its options. [FocusTrap] keeps primary
+/// focus inside the overlay: it seeds focus on [firstFocus] (or the first
+/// focusable descendant) once built, and moves focus back whenever it leaves
+/// the trap's subtree. Only active on TV layouts.
+class FocusTrap extends StatefulWidget {
+  const FocusTrap({
+    super.key,
+    required this.child,
+    this.firstFocus,
+  });
+
+  final Widget child;
+  final FocusNode? firstFocus;
+
+  @override
+  State<FocusTrap> createState() => _FocusTrapState();
+}
+
+class _FocusTrapState extends State<FocusTrap> {
+  late final FocusScopeNode _area = FocusScopeNode(debugLabel: 'focus trap');
+  BuildContext? _buildContext;
+  bool _seeded = false;
+
+  bool get _tv {
+    final layout = context.getInheritedWidgetOfExactType<AppLayout>();
+    return layout?.tv ?? false;
+  }
+
+  /// Moves primary focus back into the trap when a background page (or the
+  /// rail/mini player) steals it away.
+  void _guard() {
+    if (!_tv || !mounted) return;
+    final f = FocusManager.instance.primaryFocus;
+    if (f == null) return;
+    for (FocusNode? n = f; n != null; n = n.parent) {
+      if (n == _area) return; // still inside the trap
+    }
+    final target = widget.firstFocus ?? _firstFocusable();
+    if (target != null) target.requestFocus();
+  }
+
+  /// First focusable descendant of the trap (buttons, pressables, fields).
+  FocusNode? _firstFocusable() {
+    final context = _buildContext;
+    if (context == null) return null;
+    FocusNode? result;
+    (context as Element).visitChildElements((element) {
+      if (result != null) return;
+      // FocusableActionDetectorElement isn't publicly exported, so match it
+      // by runtime type and read its focus node dynamically.
+      if (element.runtimeType.toString() == 'FocusableActionDetectorElement') {
+        final node = (element as dynamic).focusNode;
+        if (node is FocusNode && node.canRequestFocus) {
+          result = node;
+        }
+      }
+    });
+    return result;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(_guard);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _seedFocus());
+  }
+
+  void _seedFocus() {
+    if (!_tv || !mounted || _seeded) return;
+    _seeded = true;
+    final f = FocusManager.instance.primaryFocus;
+    if (f != null) {
+      for (FocusNode? n = f; n != null; n = n.parent) {
+        if (n == _area) return; // already inside (e.g. autofocus fired)
+      }
+    }
+    final target = widget.firstFocus ?? _firstFocusable();
+    if (target != null) target.requestFocus();
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_guard);
+    _area.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _buildContext = context;
+    return FocusScope(node: _area, child: widget.child);
+  }
+}
+
 /// Bottom sheet on phones, side panel on wide screens.
 Future<T?> showPanel<T>(BuildContext context,
     {required WidgetBuilder builder, double width = 400}) {
@@ -933,7 +1040,7 @@ Future<T?> showPanel<T>(BuildContext context,
           // passthrough: the panel keeps the constraints it had (tight width
           // and height on the side panel).
           child: Stack(fit: StackFit.passthrough, children: [
-            Builder(builder: builder),
+            FocusTrap(child: Builder(builder: builder)),
             const Positioned.fill(
               child: IgnorePointer(
                 child: Scaffold(
@@ -1061,6 +1168,7 @@ class SelectMenu extends StatefulWidget {
     required this.items,
     required this.builder,
     this.alignmentOffset,
+    this.onOpenChanged,
   });
   final List<SelectMenuItem> items;
 
@@ -1068,6 +1176,7 @@ class SelectMenu extends StatefulWidget {
   final Widget Function(
       BuildContext context, FocusNode focusNode, VoidCallback toggle) builder;
   final Offset? alignmentOffset;
+  final ValueChanged<bool>? onOpenChanged;
 
   @override
   State<SelectMenu> createState() => _SelectMenuState();
@@ -1077,6 +1186,7 @@ class _SelectMenuState extends State<SelectMenu> {
   final _button = FocusNode(debugLabel: 'menu button');
   final _controller = MenuController();
   List<FocusNode> _items = [];
+  bool _open = false;
 
   @override
   void initState() {
@@ -1119,26 +1229,46 @@ class _SelectMenuState extends State<SelectMenu> {
     });
   }
 
+  void _handleOpen() {
+    if (!_open && mounted) setState(() => _open = true);
+    widget.onOpenChanged?.call(true);
+    _focusCurrent();
+  }
+
+  void _handleClose() {
+    if (_open && mounted) setState(() => _open = false);
+    widget.onOpenChanged?.call(false);
+  }
+
   void _toggle() =>
       _controller.isOpen ? _controller.close() : _controller.open();
 
   @override
   Widget build(BuildContext context) {
-    return MenuAnchor(
-      controller: _controller,
-      childFocusNode: _button,
-      alignmentOffset: widget.alignmentOffset,
-      onOpen: _focusCurrent,
-      menuChildren: [
-        for (var i = 0; i < widget.items.length; i++)
-          MenuItemButton(
-            focusNode: _items[i],
-            leadingIcon: Icon(widget.items[i].icon, size: 18),
-            onPressed: widget.items[i].onPressed,
-            child: Text(widget.items[i].label),
-          ),
-      ],
-      builder: (context, _, _) => widget.builder(context, _button, _toggle),
+    return PopScope(
+      // On Android TV, Back while the dropdown is open closes the menu rather
+      // than popping an enclosing panel or page route.
+      canPop: !_open,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _controller.close();
+      },
+      child: MenuAnchor(
+        controller: _controller,
+        childFocusNode: _button,
+        alignmentOffset: widget.alignmentOffset,
+        onOpen: _handleOpen,
+        onClose: _handleClose,
+        menuChildren: [
+          for (var i = 0; i < widget.items.length; i++)
+            MenuItemButton(
+              focusNode: _items[i],
+              leadingIcon: Icon(widget.items[i].icon, size: 18),
+              onPressed: widget.items[i].onPressed,
+              child: Text(widget.items[i].label),
+            ),
+        ],
+        builder: (context, _, _) => widget.builder(context, _button, _toggle),
+      ),
     );
   }
 }

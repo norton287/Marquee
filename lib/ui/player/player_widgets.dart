@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/backend.dart';
+import '../../core/models.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -373,10 +375,12 @@ class OptionTile extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.detail,
+    this.leadingIcon,
     this.autofocus = false,
   });
   final String label;
   final String? detail;
+  final IconData? leadingIcon;
   final bool selected;
   final VoidCallback onTap;
   final bool autofocus;
@@ -405,8 +409,8 @@ class OptionTile extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       focusColor: Palette.surfaceHigh,
       leading: Icon(
-        selected ? Icons.check_rounded : null,
-        color: Palette.accent,
+        selected ? Icons.check_rounded : leadingIcon,
+        color: selected ? Palette.accent : Palette.muted,
         size: 20,
       ),
       title: Text(
@@ -422,6 +426,351 @@ class OptionTile extends StatelessWidget {
           : Text(detail!,
               style: const TextStyle(color: Palette.muted, fontSize: 12.5)),
       onTap: onTap,
+    );
+  }
+}
+
+/// Searches remote subtitle providers (OpenSubtitles, etc.) via the server,
+/// downloads a chosen match, or lets the user return cleanly when none exist.
+class SubtitleSearchPanel extends StatefulWidget {
+  const SubtitleSearchPanel({
+    super.key,
+    required this.backend,
+    required this.item,
+    required this.initialLanguage,
+    this.versionId,
+  });
+
+  final MediaBackend backend;
+  final MediaItem item;
+  final String initialLanguage;
+  final String? versionId;
+
+  @override
+  State<SubtitleSearchPanel> createState() => _SubtitleSearchPanelState();
+}
+
+class _SubtitleSearchPanelState extends State<SubtitleSearchPanel> {
+  late String _language;
+  List<SubtitleCandidate> _results = const [];
+  bool _searching = true;
+  Object? _error;
+  String? _downloadingId;
+  bool _menuOpen = false;
+  int _gen = 0;
+
+  final _firstResultFocus = FocusNode(debugLabel: 'subtitle result 0');
+  final _retryFocus = FocusNode(debugLabel: 'retry subtitle search');
+  final _backFocus = FocusNode(debugLabel: 'back to video');
+
+  String get _noun =>
+      widget.item.kind == MediaKind.episode ? 'episode' : 'movie';
+  String get _backLabel => 'Back to $_noun';
+
+  @override
+  void initState() {
+    super.initState();
+    _language = mediaLanguages
+            .where((l) => languageMatches(l.$1, widget.initialLanguage))
+            .map((l) => l.$1)
+            .firstOrNull ??
+        'eng';
+    _search();
+  }
+
+  @override
+  void dispose() {
+    _gen++;
+    _firstResultFocus.dispose();
+    _retryFocus.dispose();
+    _backFocus.dispose();
+    super.dispose();
+  }
+
+  Future<void> _search() async {
+    final gen = ++_gen;
+    setState(() {
+      _searching = true;
+      _error = null;
+    });
+    try {
+      final results = await widget.backend.searchSubtitles(
+        widget.item,
+        language: _language,
+        versionId: widget.versionId,
+      );
+      if (!mounted || gen != _gen) return;
+      setState(() {
+        _results = results;
+        _searching = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || gen != _gen || _menuOpen) return;
+        if (_results.isNotEmpty) {
+          _firstResultFocus.requestFocus();
+        } else {
+          _backFocus.requestFocus();
+        }
+      });
+    } catch (e) {
+      if (!mounted || gen != _gen) return;
+      setState(() {
+        _error = e;
+        _searching = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && gen == _gen && !_menuOpen) _retryFocus.requestFocus();
+      });
+    }
+  }
+
+  Future<void> _download(SubtitleCandidate c) async {
+    if (_downloadingId != null) return;
+    final fallbackMessenger = pageMessenger(context);
+    setState(() => _downloadingId = c.id);
+    try {
+      final stream = await widget.backend.downloadSubtitle(
+        widget.item,
+        c,
+        versionId: widget.versionId,
+      );
+      if (!mounted) return;
+      if (stream == null) {
+        throw const BackendException(
+            'The server didn\'t attach that subtitle.');
+      }
+      Navigator.of(context).pop(stream);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _downloadingId = null);
+      final m = (ModalRoute.of(context)?.isActive ?? false)
+          ? ScaffoldMessenger.of(context)
+          : fallbackMessenger;
+      m
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(friendlyError(e))));
+    }
+  }
+
+  String _subtitleMeta(SubtitleCandidate c) => [
+        if ((c.provider ?? '').isNotEmpty) c.provider!,
+        if ((c.codec ?? '').isNotEmpty) c.codec!.toUpperCase(),
+        if (c.perfectMatch) 'File match',
+        if (c.hearingImpaired) 'SDH',
+        if (c.forced) 'Forced',
+      ].join(' · ');
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 4, 20, 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Search subtitles',
+                        style: Theme.of(context).textTheme.titleLarge),
+                    Text(
+                      widget.item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          const TextStyle(color: Palette.muted, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              SelectMenu(
+                onOpenChanged: (open) => _menuOpen = open,
+                items: [
+                  for (final (code, name) in mediaLanguages)
+                    SelectMenuItem(
+                      label: name,
+                      selected: code == _language,
+                      icon: code == _language ? Icons.check_rounded : null,
+                      onPressed: () {
+                        if (code == _language || _downloadingId != null) return;
+                        setState(() => _language = code);
+                        _search();
+                      },
+                    ),
+                ],
+                builder: (context, focusNode, toggle) => OutlinedButton.icon(
+                  focusNode: focusNode,
+                  onPressed: () {
+                    if (_downloadingId == null) toggle();
+                  },
+                  icon: const Icon(Icons.language_rounded, size: 18),
+                  label: Text(languageLabel(_language)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Flexible(child: _body()),
+      ],
+    );
+  }
+
+  Widget _body() {
+    if (_searching) {
+      return Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Loading(),
+            const SizedBox(height: 14),
+            Text(
+              'Searching for ${languageLabel(_language)} subtitles…',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Palette.muted),
+            ),
+            const SizedBox(height: 20),
+            OutlinedButton(
+              focusNode: _backFocus,
+              autofocus: true,
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(_backLabel),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_error != null) {
+      return Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.cloud_off_outlined,
+                size: 40, color: Palette.muted),
+            const SizedBox(height: 12),
+            Text(
+              friendlyError(_error!),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Palette.muted),
+            ),
+            const SizedBox(height: 20),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton(
+                  focusNode: _retryFocus,
+                  autofocus: true,
+                  onPressed: _search,
+                  child: const Text('Try again'),
+                ),
+                OutlinedButton(
+                  focusNode: _backFocus,
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: Text(_backLabel),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+    if (_results.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.subtitles_off_outlined,
+                size: 40, color: Palette.muted),
+            const SizedBox(height: 12),
+            Text(
+              'No subtitles found for ${languageLabel(_language)}',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Try another language above or return to the $_noun.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Palette.muted, fontSize: 13),
+            ),
+            const SizedBox(height: 20),
+            FilledButton(
+              focusNode: _backFocus,
+              autofocus: true,
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(_backLabel),
+            ),
+          ],
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (i, c) in _results.indexed)
+            Builder(
+              builder: (rowContext) => Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onFocusChange: (focused) {
+                  if (focused) {
+                    Scrollable.ensureVisible(rowContext,
+                        alignment: 0.5,
+                        duration: const Duration(milliseconds: 150));
+                  }
+                },
+                child: ListTile(
+                  focusNode: i == 0 ? _firstResultFocus : null,
+                  autofocus: i == 0,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                  focusColor: Palette.surfaceHigh,
+                  title: Text(
+                    c.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w500),
+                  ),
+                  subtitle: Text(
+                    _subtitleMeta(c),
+                    style:
+                        const TextStyle(color: Palette.muted, fontSize: 12.5),
+                  ),
+                  trailing: _downloadingId == c.id
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2.2),
+                        )
+                      : const Icon(Icons.download_rounded,
+                          size: 20, color: Palette.muted),
+                  onTap: () => _download(c),
+                ),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: OutlinedButton(
+              focusNode: _backFocus,
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(_backLabel),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

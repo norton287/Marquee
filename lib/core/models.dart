@@ -189,6 +189,7 @@ class MediaStreamInfo {
     this.isDefault = false,
     this.isForced = false,
     this.isExternal = false,
+    this.isTransient = false,
     this.selected = false,
     this.channels,
     this.url,
@@ -201,6 +202,10 @@ class MediaStreamInfo {
   final bool isDefault;
   final bool isForced;
   final bool isExternal;
+
+  /// True for a temporary server-side stream (Plex `transient="1"`), which PMS
+  /// deletes as soon as `subtitleStreamID=0` is written to the part.
+  final bool isTransient;
   final bool selected;
   final int? channels;
 
@@ -734,6 +739,7 @@ class PlaybackSource {
     this.mediaSourceId,
     this.audioStreams = const [],
     this.subtitleStreams = const [],
+    this.burnsSubtitles = false,
   });
   final String url;
   final Map<String, String> headers;
@@ -746,6 +752,10 @@ class PlaybackSource {
   /// and for loading sidecar subtitles.
   final List<MediaStreamInfo> audioStreams;
   final List<MediaStreamInfo> subtitleStreams;
+
+  /// True when the server burns the chosen subtitle into the transcoded video
+  /// stream (Plex), so the player must not also overlay a sidecar copy.
+  final bool burnsSubtitles;
 }
 
 enum PlayState { started, playing, paused, stopped }
@@ -772,6 +782,22 @@ class QualityOption {
       all.firstWhere((q) => q.kbps == kbps, orElse: () => all.first);
 }
 
+const mediaLanguages = <(String, String)>[
+  ('eng', 'English'),
+  ('spa', 'Spanish'),
+  ('fra', 'French'),
+  ('deu', 'German'),
+  ('ita', 'Italian'),
+  ('por', 'Portuguese'),
+  ('nld', 'Dutch'),
+  ('jpn', 'Japanese'),
+  ('kor', 'Korean'),
+  ('zho', 'Chinese'),
+  ('hin', 'Hindi'),
+  ('ara', 'Arabic'),
+  ('rus', 'Russian'),
+];
+
 const _languageAliases = {
   'eng': ['en', 'eng'],
   'spa': ['es', 'spa'],
@@ -787,6 +813,24 @@ const _languageAliases = {
   'ara': ['ar', 'ara'],
   'rus': ['ru', 'rus'],
 };
+
+/// Two-letter ISO 639-1 code for [code] (Plex's `/subtitles` search returns
+/// 500 on 3-letter codes like `eng`, while Jellyfin wants `eng`).
+String iso639_1(String code) {
+  final norm = code.toLowerCase().split(RegExp('[-_]')).first;
+  for (final aliases in _languageAliases.values) {
+    if (aliases.contains(norm)) return aliases.first;
+  }
+  return norm;
+}
+
+/// Human label for a language code, e.g. `'eng'` → `'English'`.
+String languageLabel(String code) {
+  for (final (id, name) in mediaLanguages) {
+    if (languageMatches(id, code)) return name;
+  }
+  return code.toUpperCase();
+}
 
 /// Files tag languages as 'en', 'eng', 'en-US' … so compare loosely.
 bool languageMatches(String preferred, String? actual) {
@@ -894,4 +938,33 @@ class ArtworkOption {
   final String? source;
   final int? width;
   final int? height;
+}
+
+/// One remote subtitle offered by a server's on-demand subtitle search.
+@immutable
+class SubtitleCandidate {
+  const SubtitleCandidate({
+    required this.id,
+    required this.title,
+    required this.languageCode,
+    this.language,
+    this.codec,
+    this.provider,
+    this.hearingImpaired = false,
+    this.forced = false,
+    this.perfectMatch = false,
+    this.score,
+  });
+
+  /// Plex: stream key (`/library/streams/…`). Jellyfin: remote subtitle id.
+  final String id;
+  final String title;
+  final String languageCode;
+  final String? language;
+  final String? codec;
+  final String? provider;
+  final bool hearingImpaired;
+  final bool forced;
+  final bool perfectMatch;
+  final double? score;
 }

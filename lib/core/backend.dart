@@ -302,6 +302,28 @@ abstract class MediaBackend {
   );
   Future<void> setPlayed(MediaItem item, bool played);
 
+  /// Whether the server can search remote subtitle providers for [item].
+  bool canSearchSubtitles(MediaItem item) => false;
+
+  /// Searches remote subtitle providers (e.g. OpenSubtitles) through the
+  /// server for [item] in [language] (a 3-letter code from [mediaLanguages]).
+  Future<List<SubtitleCandidate>> searchSubtitles(
+    MediaItem item, {
+    required String language,
+    String? versionId,
+    String? title,
+  }) async =>
+      const [];
+
+  /// Downloads [subtitle] onto the server for [item] and returns the attached
+  /// subtitle stream once it is ready on [item].
+  Future<MediaStreamInfo?> downloadSubtitle(
+    MediaItem item,
+    SubtitleCandidate subtitle, {
+    String? versionId,
+  }) async =>
+      null;
+
   /// Plex: the plex.tv watchlist. Jellyfin: favorites.
   bool get supportsWatchlist;
   String get watchlistName;

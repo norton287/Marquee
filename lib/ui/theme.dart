@@ -100,6 +100,16 @@ ThemeData buildTheme({required bool trueBlack}) {
                 : const BorderSide(color: Palette.outline)),
       ),
     ),
+    // Dialogs' Cancel / Close / Not now: same white ring as the other
+    // buttons, or a focused one is invisible from the sofa.
+    textButtonTheme: TextButtonThemeData(
+      style: ButtonStyle(
+        side: WidgetStateProperty.resolveWith((s) =>
+            s.contains(WidgetState.focused)
+                ? const BorderSide(color: Colors.white, width: 2.5)
+                : null),
+      ),
+    ),
     iconButtonTheme: IconButtonThemeData(
       style: ButtonStyle(
         side: WidgetStateProperty.resolveWith((s) =>

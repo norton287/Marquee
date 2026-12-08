@@ -210,84 +210,102 @@ class MiniPlayer extends ConsumerWidget {
     if (track == null) return const SizedBox.shrink();
     final playing = ref.watch(musicProvider.select((s) => s.playing));
     final ctl = ref.read(musicProvider.notifier);
+    final focusFill = ButtonStyle(
+      backgroundColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.focused)
+              ? Palette.accent.withValues(alpha: 0.28)
+              : null),
+    );
     return Material(
       color: Palette.surfaceHigh,
-      child: InkWell(
-        // The theme's faint focus tint is hard to see on a TV across the room.
-        focusColor: Palette.accent.withValues(alpha: 0.28),
-        onTap: () => showPanel<void>(context,
-            builder: (_) => const NowPlayingPanel()),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Consumer(builder: (context, ref, _) {
-              final s = ref.watch(musicProvider);
-              final total = s.duration.inMilliseconds;
-              return ProgressLine(
-                total <= 0 ? 0 : s.position.inMilliseconds / total,
-                height: 2,
-              );
-            }),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: SizedBox(
-                      width: 42,
-                      height: 42,
-                      child: Artwork(
-                        image: track.poster,
-                        aspect: 1,
-                        icon: Icons.music_note,
-                        seed: track.title,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Consumer(builder: (context, ref, _) {
+            final s = ref.watch(musicProvider);
+            final total = s.duration.inMilliseconds;
+            return ProgressLine(
+              total <= 0 ? 0 : s.position.inMilliseconds / total,
+              height: 2,
+            );
+          }),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  // The theme's faint focus tint is hard to see on a TV across the room.
+                  focusColor: Palette.accent.withValues(alpha: 0.28),
+                  onTap: () => showPanel<void>(context,
+                      builder: (_) => const NowPlayingPanel()),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Row(
                       children: [
-                        Text(track.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style:
-                                const TextStyle(fontWeight: FontWeight.w600)),
-                        Text(
-                          track.grandparentTitle ?? track.parentTitle ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 12, color: Palette.muted),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: SizedBox(
+                            width: 42,
+                            height: 42,
+                            child: Artwork(
+                              image: track.poster,
+                              aspect: 1,
+                              icon: Icons.music_note,
+                              seed: track.title,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(track.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600)),
+                              Text(
+                                track.grandparentTitle ??
+                                    track.parentTitle ??
+                                    '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontSize: 12, color: Palette.muted),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: playing ? 'Pause' : 'Play',
-                    onPressed: ctl.toggle,
-                    icon: Icon(playing
-                        ? Icons.pause_rounded
-                        : Icons.play_arrow_rounded),
-                    iconSize: 30,
-                  ),
-                  IconButton(
-                    tooltip: 'Next',
-                    onPressed: ctl.next,
-                    icon: const Icon(Icons.skip_next_rounded),
-                  ),
-                  IconButton(
-                    tooltip: 'Stop',
-                    onPressed: ctl.stop,
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
+                ),
               ),
-            ),
-          ],
-        ),
+              IconButton(
+                style: focusFill,
+                tooltip: playing ? 'Pause' : 'Play',
+                onPressed: ctl.toggle,
+                icon: Icon(
+                    playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                iconSize: 30,
+              ),
+              IconButton(
+                style: focusFill,
+                tooltip: 'Next',
+                onPressed: ctl.next,
+                icon: const Icon(Icons.skip_next_rounded),
+              ),
+              IconButton(
+                style: focusFill,
+                tooltip: 'Stop',
+                onPressed: ctl.stop,
+                icon: const Icon(Icons.close_rounded),
+              ),
+              const SizedBox(width: 8),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -376,7 +394,8 @@ class NowPlayingPanel extends ConsumerWidget {
                 icon: const Icon(Icons.shuffle_rounded),
               ),
               const SizedBox(width: 8),
-            ],
+            ] else
+              const SizedBox(width: 56),
             IconButton(
               tooltip: 'Previous',
               iconSize: 36,
@@ -399,7 +418,15 @@ class NowPlayingPanel extends ConsumerWidget {
               onPressed: s.hasNext ? ctl.next : null,
               icon: const Icon(Icons.skip_next_rounded),
             ),
-            if (s.queue.length > 1) const SizedBox(width: 48),
+            const SizedBox(width: 8),
+            IconButton(
+              tooltip: 'Stop',
+              onPressed: () {
+                ctl.stop();
+                Navigator.of(context).maybePop();
+              },
+              icon: const Icon(Icons.stop_rounded),
+            ),
           ],
         ),
         const SizedBox(height: 16),

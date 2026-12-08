@@ -1265,6 +1265,92 @@ class JellyfinBackend extends MediaBackend {
       : _dio.delete<dynamic>('/UserPlayedItems/${item.id}',
           queryParameters: {'userId': _uid});
 
+  // -- remote subtitles -----------------------------------------------------
+
+  @override
+  bool canSearchSubtitles(MediaItem item) =>
+      !item.external &&
+      (item.kind == MediaKind.movie || item.kind == MediaKind.episode);
+
+  @override
+  Future<List<SubtitleCandidate>> searchSubtitles(
+    MediaItem item, {
+    required String language,
+    String? versionId,
+    String? title,
+  }) async {
+    final Response<List<dynamic>> r;
+    try {
+      r = await _dio.get<List<dynamic>>(
+        '/Items/${item.id}/RemoteSearch/Subtitles/$language',
+      );
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      if (code == 401 || code == 403) {
+        throw const BackendException(
+            'Only a Jellyfin user with subtitle permission can search subtitles.');
+      }
+      rethrow;
+    }
+    final out = <SubtitleCandidate>[
+      for (final raw in r.data ?? const [])
+        if (raw is Map && raw['Id'] != null)
+          SubtitleCandidate(
+            id: '${raw['Id']}',
+            title: '${raw['Name'] ?? 'Subtitles'}',
+            languageCode: '${raw['ThreeLetterISOLanguageName'] ?? language}',
+            codec: raw['Format'] as String?,
+            provider: raw['ProviderName'] as String?,
+            hearingImpaired: asBool(raw['HearingImpaired']),
+            forced: asBool(raw['Forced']),
+            perfectMatch: asBool(raw['IsHashMatch']),
+            score: asDouble(raw['DownloadCount'] ?? raw['CommunityRating']),
+          ),
+    ];
+    out.sort((a, b) {
+      final pm = (b.perfectMatch ? 1 : 0).compareTo(a.perfectMatch ? 1 : 0);
+      if (pm != 0) return pm;
+      return (b.score ?? 0).compareTo(a.score ?? 0);
+    });
+    return out;
+  }
+
+  @override
+  Future<MediaStreamInfo?> downloadSubtitle(
+    MediaItem item,
+    SubtitleCandidate subtitle, {
+    String? versionId,
+  }) async {
+    MediaVersion? pickVersion(MediaItem it) =>
+        it.versions.where((v) => v.id == versionId).firstOrNull ??
+        it.versions.firstOrNull;
+    var baseline = item;
+    if (pickVersion(baseline)?.streams.isEmpty ?? true) {
+      try {
+        baseline = await this.item(item.id, kind: item.kind);
+      } catch (_) {}
+    }
+    final beforeIds = {
+      for (final s
+          in pickVersion(baseline)?.subtitles ?? const <MediaStreamInfo>[])
+        s.id,
+    };
+    try {
+      await _dio.post<dynamic>(
+          '/Items/${item.id}/RemoteSubtitles/${Uri.encodeComponent(subtitle.id)}');
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      if (code == 401 || code == 403) {
+        throw const BackendException(
+            'Only a Jellyfin user with subtitle permission can download subtitles.');
+      }
+      rethrow;
+    }
+    final fresh = await this.item(item.id, kind: item.kind);
+    final subs = pickVersion(fresh)?.subtitles ?? const [];
+    return subs.where((s) => !beforeIds.contains(s.id)).firstOrNull;
+  }
+
   // -- favorites stand in for a watchlist -----------------------------------
 
   @override

@@ -26,19 +26,7 @@ final _qualityOptions = <(int?, String)>[
 
 const _languages = <(String?, String)>[
   (null, 'Default'),
-  ('eng', 'English'),
-  ('spa', 'Spanish'),
-  ('fra', 'French'),
-  ('deu', 'German'),
-  ('ita', 'Italian'),
-  ('por', 'Portuguese'),
-  ('nld', 'Dutch'),
-  ('jpn', 'Japanese'),
-  ('kor', 'Korean'),
-  ('zho', 'Chinese'),
-  ('hin', 'Hindi'),
-  ('ara', 'Arabic'),
-  ('rus', 'Russian'),
+  ...mediaLanguages,
 ];
 
 class SettingsScreen extends ConsumerWidget {
@@ -317,22 +305,24 @@ class SettingsScreen extends ConsumerWidget {
       BuildContext context, WidgetRef ref, ServerConfig s) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Remove ${s.name}?'),
-        content: const Text(
-            'This signs the app out of the server. Nothing on the server '
-            'changes.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            autofocus: true,
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove'),
-          ),
-        ],
+      builder: (context) => FocusTrap(
+        child: AlertDialog(
+          title: Text('Remove ${s.name}?'),
+          content: const Text(
+              'This signs the app out of the server. Nothing on the server '
+              'changes.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Remove'),
+            ),
+          ],
+        ),
       ),
     );
     if (ok == true) await ref.read(serversProvider.notifier).remove(s.id);
@@ -759,7 +749,7 @@ class _SeerrDialogState extends ConsumerState<_SeerrDialog> {
   @override
   Widget build(BuildContext context) {
     final hasPlex = _plexToken != null;
-    return AlertDialog(
+    return FocusTrap(child: AlertDialog(
       title: const Text('Connect Seerr'),
       content: SizedBox(
         width: 420,
@@ -854,11 +844,14 @@ class _SeerrDialogState extends ConsumerState<_SeerrDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: _busy ? null : _connect,
+          // Not disabled while busy: that would drop the remote's focus.
+          onPressed: () {
+            if (!_busy) _connect();
+          },
           child: Text(_busy ? 'Connecting…' : 'Connect'),
         ),
       ],
-    );
+    ));
   }
 }
 

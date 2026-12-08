@@ -107,12 +107,14 @@ class _AppShellState extends State<AppShell> {
             n,
       ];
 
-  /// The mini player's bar itself (OK opens Now playing), or null while
+  /// The mini player's controls from left to right (track bar, Pause/Play,
+  /// Next, Stop), or empty while nothing is queued.
+  List<FocusNode> get _miniStops =>
+      _stops(_miniArea)..sort((a, b) => a.rect.left.compareTo(b.rect.left));
+
+  /// The mini player's leftmost stop (OK opens Now playing), or null while
   /// nothing is queued.
-  FocusNode? get _miniFirst {
-    final stops = _stops(_miniArea);
-    return stops.isEmpty ? null : stops.first;
-  }
+  FocusNode? get _miniFirst => _miniStops.firstOrNull;
 
   /// Up/Down in the rail: the next rail item above or below, staying put at
   /// either end.
@@ -210,14 +212,26 @@ class _AppShellState extends State<AppShell> {
       return;
     }
     if (_inMini(node)) {
-      if (dir == TraversalDirection.up) {
-        _focusPage(_beforeMini);
-      } else if (dir == TraversalDirection.left) {
-        // Right from the rail comes back here.
-        _lastInTab[shell.currentIndex] = node;
-        _navItems[shell.currentIndex].requestFocus();
+      final stops = _miniStops;
+      final at = stops.indexWhere((n) => _under(node, n));
+      switch (dir) {
+        case TraversalDirection.up:
+          _focusPage(_beforeMini);
+        case TraversalDirection.right:
+          if (at >= 0 && at + 1 < stops.length) {
+            stops[at + 1].requestFocus();
+          }
+        case TraversalDirection.left:
+          if (at > 0) {
+            stops[at - 1].requestFocus();
+          } else {
+            // Right from the rail comes back here.
+            _lastInTab[shell.currentIndex] = node;
+            _navItems[shell.currentIndex].requestFocus();
+          }
+        case TraversalDirection.down:
+          break;
       }
-      // Right / Down: the bar is the only stop (Now playing has its buttons).
       return;
     }
     if (node.focusInDirection(dir)) return;
@@ -305,7 +319,23 @@ class _AppShellState extends State<AppShell> {
         Expanded(child: ProReminderHost(child: shell)),
         Focus(
           focusNode: _miniArea,
-          child: FocusTraversalGroup(child: const MiniPlayer()),
+          child: Consumer(
+            builder: (context, ref, child) {
+              ref.listen<bool>(
+                musicProvider.select((s) => s.current != null),
+                (hadTrack, hasTrack) {
+                  if (hadTrack == true && !hasTrack) {
+                    final f = FocusManager.instance.primaryFocus;
+                    if (f != null && _inMini(f)) {
+                      _focusPage(_beforeMini);
+                    }
+                  }
+                },
+              );
+              return child!;
+            },
+            child: FocusTraversalGroup(child: const MiniPlayer()),
+          ),
         ),
       ],
     );

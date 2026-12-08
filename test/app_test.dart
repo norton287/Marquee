@@ -41,6 +41,8 @@ import 'package:marquee/ui/music.dart';
 import 'package:marquee/ui/nav.dart';
 import 'package:marquee/ui/pro_widgets.dart';
 import 'package:marquee/ui/phone_input.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:marquee/ui/player/player_screen.dart';
 import 'package:marquee/ui/player/player_widgets.dart';
 import 'package:marquee/ui/player/up_next.dart';
 import 'package:marquee/ui/shell.dart';
@@ -62,6 +64,7 @@ Future<void> _pump(WidgetTester tester, Size size,
     List<ServerConfig> servers = const [],
     List<Override> overrides = const []}) async {
   Artwork.network = false;
+  DemoBackend.resetSubtitles();
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -2462,14 +2465,30 @@ void main() {
       expect(inMini(), isTrue);
       final mini = focused();
 
-      // Right and Down have nowhere to go: the bar keeps focus.
-      await press(LogicalKeyboardKey.arrowRight, 'mini right');
+      // Right steps across the bar's controls (track → Pause/Play → Next →
+      // Stop) and stays on Stop at the right edge; Down stays on the bar.
+      await press(LogicalKeyboardKey.arrowRight, 'mini right to play/pause');
+      expect(inMini(), isTrue);
+      expect(focused(), isNot(same(mini)));
+      await press(LogicalKeyboardKey.arrowRight, 'mini right to next');
+      expect(inMini(), isTrue);
+      await press(LogicalKeyboardKey.arrowRight, 'mini right to stop');
+      expect(inMini(), isTrue);
+      final stopBtn = focused();
+      await press(LogicalKeyboardKey.arrowRight, 'mini right past stop');
+      expect(focused(), same(stopBtn));
+      await press(LogicalKeyboardKey.arrowDown, 'mini down on stop');
+      expect(focused(), same(stopBtn));
+
+      // Left steps back across the controls to the bar, then into the selected
+      // rail item (Libraries), not the nearest one.
+      await press(LogicalKeyboardKey.arrowLeft, 'mini left to next');
+      await press(LogicalKeyboardKey.arrowLeft, 'mini left to play/pause');
+      await press(LogicalKeyboardKey.arrowLeft, 'mini left to bar');
       expect(focused(), same(mini));
       await press(LogicalKeyboardKey.arrowDown, 'mini down');
       expect(focused(), same(mini));
-
-      // Left goes to the selected rail item (Libraries), not the nearest one.
-      await press(LogicalKeyboardKey.arrowLeft, 'mini left');
+      await press(LogicalKeyboardKey.arrowLeft, 'mini left to rail');
       expect(focused().debugLabel, 'nav Libraries');
 
       // Up and down the rail stay in the rail, past both of its ends.
@@ -2516,6 +2535,81 @@ void main() {
       visible('after stop');
       expect(focused().context?.findAncestorWidgetOfExactType<LibrariesScreen>(),
           isNotNull);
+    });
+
+    testWidgets(
+        'TV: D-pad reaches Stop on the mini player and in Now playing, '
+        'stopping music and returning focus to the page', (tester) async {
+      tester.view.devicePixelRatio = 2;
+      final c = await openMusic(tester, size: const Size(1920, 1080), tv: true);
+      tester.view.devicePixelRatio = 2;
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Tracks'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(c.read(musicProvider).current, isNotNull);
+
+      bool inMini() =>
+          FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<MiniPlayer>() !=
+          null;
+      FocusNode? lastInPage;
+      for (var i = 0; i < 80 && !inMini(); i++) {
+        lastInPage = FocusManager.instance.primaryFocus;
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      expect(inMini(), isTrue);
+
+      // Right × 3 lands on the Stop (close) button on the mini player; pressing
+      // OK stops playback, hides the bar, and returns focus to the page row.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight); // Pause/Play
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight); // Next
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight); // Stop
+      await tester.pumpAndSettle();
+      expect(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<IconButton>()
+            ?.tooltip,
+        'Stop',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(c.read(musicProvider).current, isNull);
+      expect(inMini(), isFalse);
+      expect(FocusManager.instance.primaryFocus, same(lastInPage));
+
+      // Start music again, open NowPlayingPanel from the mini bar, and verify
+      // Stop is D-pad reachable there too (Right from Play/Pause → Next → Stop).
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(c.read(musicProvider).current, isNotNull);
+      for (var i = 0; i < 80 && !inMini(); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      expect(inMini(), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.byType(NowPlayingPanel), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight); // Next
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight); // Stop
+      await tester.pumpAndSettle();
+      expect(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<IconButton>()
+            ?.tooltip,
+        'Stop',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(c.read(musicProvider).current, isNull);
+      expect(find.byType(NowPlayingPanel), findsNothing);
     });
   });
 
@@ -8376,8 +8470,11 @@ void main() {
   });
 
   test('Plex treats the quality as a maximum', () async {
+    final dio = Dio(BaseOptions(baseUrl: 'http://h'))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) =>
+          h.resolve(Response(requestOptions: o, statusCode: 200, data: {'MediaContainer': {}}))));
     final plex = PlexBackend(const ServerConfig(id: 'p', kind: ServerKind.plex,
-        name: 'P', baseUrl: 'http://h', token: 't'));
+        name: 'P', baseUrl: 'http://h', token: 't'), dio: dio);
     final movie = plex.parse({
       'ratingKey': '42', 'type': 'movie', 'title': 'Heat',
       'Media': [
@@ -8456,8 +8553,11 @@ void main() {
 
   test('HD only: Plex converts HDR and 4K to 1080p, leaves HD alone',
       () async {
+    final dio = Dio(BaseOptions(baseUrl: 'http://h'))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) =>
+          h.resolve(Response(requestOptions: o, statusCode: 200, data: {'MediaContainer': {}}))));
     final plex = PlexBackend(const ServerConfig(id: 'p', kind: ServerKind.plex,
-        name: 'P', baseUrl: 'http://h', token: 't'));
+        name: 'P', baseUrl: 'http://h', token: 't'), dio: dio);
     MediaItem movie(String id, {required int w, required int h,
             bool dv = false, int kbps = 15000}) =>
         plex.parse({
@@ -8561,6 +8661,953 @@ void main() {
   test('backend errors reach the user verbatim', () {
     expect(friendlyError(const BackendException('That PIN wasn\'t right.')),
         'That PIN wasn\'t right.');
+  });
+
+  group('Player subtitle & transcode bugs', () {
+    test('Plex transcode calls decision before start.m3u8 and ignores 404 on stop', () async {
+      final paths = <String>[];
+      final dio = Dio(BaseOptions(baseUrl: 'http://plex'))
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          paths.add('${o.method} ${o.path}');
+          if (o.path == '/video/:/transcode/universal/stop') {
+            return h.reject(DioException(
+              requestOptions: o,
+              response: Response(requestOptions: o, statusCode: 404),
+              type: DioExceptionType.badResponse,
+            ));
+          }
+          h.resolve(Response(requestOptions: o, statusCode: 200, data: {'MediaContainer': {}}));
+        }));
+      final plex = PlexBackend(
+        const ServerConfig(
+            id: 'p', kind: ServerKind.plex, name: 'P', baseUrl: 'http://plex', token: 'tok'),
+        dio: dio,
+      );
+      final movie = plex.parse({
+        'ratingKey': '18574',
+        'type': 'movie',
+        'title': 'Mortal Kombat',
+        'Media': [
+          {
+            'id': 82056,
+            'bitrate': 2827,
+            'Part': [
+              {
+                'id': 82170,
+                'key': '/library/parts/82170/file.mp4',
+                'Stream': [
+                  {'id': 203035, 'streamType': 1, 'codec': 'h264'},
+                  {'id': 203040, 'streamType': 2, 'codec': 'aac', 'selected': true},
+                ],
+              }
+            ],
+          }
+        ],
+      });
+
+      final src = await plex.playback(movie, const PlaybackRequest(maxBitrateKbps: 1500));
+      expect(src.method, PlayMethod.transcode);
+      expect(paths, contains('GET /video/:/transcode/universal/decision'));
+
+      // Stopping a session PMS already whacked on timeline(stopped) returns 404:
+      // reportProgress must not throw.
+      await plex.reportProgress(movie, src, const Duration(minutes: 5), PlayState.stopped);
+    });
+
+    testWidgets('selecting Off on a transcoded movie with no subtitles does not reload',
+        (tester) async {
+      final vp = FakeVideoPlayer();
+      final tracker = _TrackingDemo();
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+        backendsProvider.overrideWithValue({'demo': tracker}),
+      ]);
+      final container = ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
+      container
+          .read(settingsProvider.notifier)
+          .change((s) => s.copyWith(maxBitrateKbps: 1500));
+
+      final movies = await tracker.libraryItems(
+          const Library(serverId: 'demo', id: 'movies', title: 'Movies', kind: LibraryKind.movies));
+      playItem(tester.element(find.byType(HomeScreen)), movies.items.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      vp.emitStarted(const Duration(minutes: 90));
+      await tester.pump();
+
+      expect(vp.opens.length, 1);
+
+      await tester.tap(find.byTooltip('Audio and subtitles'));
+      await tester.pumpAndSettle();
+      // Off is already selected and autofocused; pressing Select must just close
+      // the panel and keep the current stream playing.
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+
+      expect(vp.opens.length, 1);
+      expect(find.text('Can\'t play this'), findsNothing);
+    });
+
+    testWidgets('reloading a stream stops the previous session first', (tester) async {
+      final vp = FakeVideoPlayer();
+      final tracker = _TrackingDemo();
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+        backendsProvider.overrideWithValue({'demo': tracker}),
+      ]);
+      final movies = await tracker.libraryItems(
+          const Library(serverId: 'demo', id: 'movies', title: 'Movies', kind: LibraryKind.movies));
+      playItem(tester.element(find.byType(HomeScreen)), movies.items.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      vp.emitStarted(const Duration(minutes: 90));
+      await tester.pump();
+
+      tracker.events.clear();
+      await tester.tap(find.byTooltip('Quality and playback'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('720p · 4 Mbps'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // The previous session must be stopped BEFORE playback() opens the next.
+      expect(tracker.events, ['report:stopped', 'playback', 'report:started']);
+    });
+
+    testWidgets('mpv stream errors never leak raw URLs or tokens on screen',
+        (tester) async {
+      final vp = FakeVideoPlayer(autoStart: false);
+      final tracker = _TrackingDemo();
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+        backendsProvider.overrideWithValue({'demo': tracker}),
+      ]);
+      final container = ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
+      container
+          .read(settingsProvider.notifier)
+          .change((s) => s.copyWith(maxBitrateKbps: 1500));
+
+      final movies = await tracker.libraryItems(
+          const Library(serverId: 'demo', id: 'movies', title: 'Movies', kind: LibraryKind.movies));
+      playItem(tester.element(find.byType(HomeScreen)), movies.items.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      vp.emitError('Failed to open https://192-168-1-5.abc.plex.direct:32400'
+          '/video/:/transcode/universal/start.m3u8?path=%2Flibrary%2Fmetadata%2F18574'
+          '&X-Plex-Token=SUPER_SECRET_TOKEN.');
+      await tester.pump(const Duration(seconds: 7));
+
+      expect(find.text('Can\'t play this'), findsOneWidget);
+      expect(find.textContaining('SUPER_SECRET_TOKEN'), findsNothing);
+      expect(find.textContaining('start.m3u8'), findsNothing);
+    });
+  });
+
+  group('Subtitle search', () {
+    test('Plex searches with ISO 639-1, sorts matches, and polls async download',
+        () async {
+      final calls = <(String, String, Map<String, dynamic>)>[];
+      var metadataPolls = 0;
+      final dio = Dio(BaseOptions(baseUrl: 'http://plex'))
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          calls.add((o.method, o.path, Map<String, dynamic>.of(o.queryParameters)));
+          if (o.method == 'GET' && o.path == '/library/metadata/18574/subtitles') {
+            if (o.queryParameters['language'] == 'ja') {
+              return h.resolve(Response(
+                requestOptions: o,
+                statusCode: 200,
+                data: jsonDecode(jsonEncode({
+                  'MediaContainer': {'size': 0}
+                })),
+              ));
+            }
+            return h.resolve(Response(
+              requestOptions: o,
+              statusCode: 200,
+              data: jsonDecode(jsonEncode({
+                'MediaContainer': {
+                  'size': 3,
+                  'Stream': [
+                    {
+                      'id': 216472,
+                      'key': '/library/streams/216472',
+                      'streamType': 3,
+                      'codec': 'srt',
+                      'language': 'English',
+                      'languageCode': 'eng',
+                      'providerTitle': 'OpenSubtitles',
+                      'score': '259',
+                      'title': 'Low score release',
+                    },
+                    {
+                      'id': 216476,
+                      'key': '/library/streams/216476',
+                      'streamType': 3,
+                      'codec': 'srt',
+                      'language': 'English',
+                      'languageCode': 'eng',
+                      'providerTitle': 'OpenSubtitles',
+                      'score': '829678',
+                      'title': 'High score release',
+                      'hearingImpaired': true,
+                    },
+                    {
+                      'id': 216477,
+                      'key': '/library/streams/216477',
+                      'streamType': 3,
+                      'codec': 'srt',
+                      'language': 'English',
+                      'languageCode': 'eng',
+                      'providerTitle': 'OpenSubtitles',
+                      'score': '500',
+                      'perfectMatch': true,
+                      'title': 'Hash match release',
+                    },
+                  ],
+                },
+              })),
+            ));
+          }
+          if (o.method == 'PUT' && o.path == '/library/metadata/18574/subtitles') {
+            return h.resolve(Response(requestOptions: o, statusCode: 200, data: {}));
+          }
+          if (o.method == 'GET' && o.path == '/library/metadata/18574') {
+            metadataPolls++;
+            return h.resolve(Response(
+              requestOptions: o,
+              statusCode: 200,
+              data: jsonDecode(jsonEncode({
+                'MediaContainer': {
+                  'Metadata': [
+                    {
+                      'ratingKey': '18574',
+                      'type': 'movie',
+                      'title': 'Mortal Kombat',
+                      'Media': [
+                        {
+                          'id': 82056,
+                          'Part': [
+                            {
+                              'id': 82170,
+                              'key': '/library/parts/82170/file.mp4',
+                              'Stream': [
+                                {'id': 203035, 'streamType': 1, 'codec': 'h264'},
+                                // Appears on the second poll once PMS finishes fetching it.
+                                if (metadataPolls >= 2)
+                                  {
+                                    'id': 216477,
+                                    'key': '/library/streams/216477',
+                                    'streamType': 3,
+                                    'codec': 'srt',
+                                    'languageTag': 'eng',
+                                    'displayTitle': 'English (SRT External)',
+                                  },
+                              ],
+                            }
+                          ],
+                        }
+                      ],
+                    }
+                  ],
+                },
+              })),
+            ));
+          }
+          h.resolve(Response(requestOptions: o, statusCode: 200, data: {}));
+        }));
+
+      final plex = PlexBackend(
+        const ServerConfig(
+            id: 'p', kind: ServerKind.plex, name: 'P', baseUrl: 'http://plex', token: 'tok'),
+        dio: dio,
+        subtitlePollDelay: Duration.zero,
+      );
+      const movie = MediaItem(
+          serverId: 'p', id: '18574', kind: MediaKind.movie, title: 'Mortal Kombat');
+
+      expect(plex.canSearchSubtitles(movie), isTrue);
+
+      final empty = await plex.searchSubtitles(movie, language: 'jpn', versionId: '82056');
+      expect(empty, isEmpty);
+      expect(calls.last.$3['language'], 'ja');
+
+      final found = await plex.searchSubtitles(movie, language: 'eng', versionId: '82056');
+      expect(calls.last.$3['language'], 'en'); // PMS 500s on 'eng'
+      expect(calls.last.$3['mediaItemID'], '82056');
+      expect(found.map((s) => s.title).toList(), [
+        'Hash match release',
+        'High score release',
+        'Low score release',
+      ]);
+      expect(found[1].hearingImpaired, isTrue);
+
+      final stream = await plex.downloadSubtitle(movie, found.first, versionId: '82056');
+      expect(metadataPolls, 2);
+      expect(stream, isNotNull);
+      expect(stream!.id, '216477');
+      expect(stream.url, 'http://plex/library/streams/216477?X-Plex-Token=tok');
+
+      final put = calls.firstWhere((c) => c.$1 == 'PUT');
+      expect(put.$3, {
+        'key': '/library/streams/216477',
+        'codec': 'srt',
+        'language': 'eng',
+        'hearingImpaired': 0,
+        'forced': 0,
+        'providerTitle': 'OpenSubtitles',
+        'mediaItemID': '82056',
+        'transient': 0,
+      });
+    });
+
+    test(
+        'Plex refreshes transient subtitles wiped by subtitleStreamID=0 and recovers if selecting a vanished subtitle returns 400',
+        () async {
+      var transientAlive = true;
+      final partPuts = <Map<String, dynamic>>[];
+      final dio = Dio(BaseOptions(baseUrl: 'http://plex'))
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          if (o.method == 'GET' && o.path == '/library/metadata/18574') {
+            return h.resolve(Response(
+              requestOptions: o,
+              statusCode: 200,
+              data: jsonDecode(jsonEncode({
+                'MediaContainer': {
+                  'Metadata': [
+                    {
+                      'ratingKey': '18574',
+                      'type': 'movie',
+                      'title': 'Mortal Kombat',
+                      'Media': [
+                        {
+                          'id': 82056,
+                          'bitrate': 2827,
+                          'width': 1920,
+                          'height': 1080,
+                          'Part': [
+                            {
+                              'id': 82170,
+                              'key': '/library/parts/82170/file.mkv',
+                              'Stream': [
+                                {'id': 203039, 'streamType': 1, 'codec': 'h264'},
+                                {
+                                  'id': 203040,
+                                  'streamType': 2,
+                                  'codec': 'aac',
+                                  'languageCode': 'eng',
+                                  'displayTitle': 'English (AAC)',
+                                  'selected': true,
+                                },
+                                if (transientAlive)
+                                  {
+                                    'id': 216911,
+                                    'key': '/library/streams/216911',
+                                    'streamType': 3,
+                                    'codec': 'srt',
+                                    'languageCode': 'eng',
+                                    'displayTitle': 'English',
+                                    'selected': true,
+                                    'transient': '1',
+                                  },
+                              ],
+                            }
+                          ],
+                        }
+                      ],
+                    }
+                  ],
+                },
+              })),
+            ));
+          }
+          if (o.method == 'PUT' && o.path == '/library/parts/82170') {
+            partPuts.add(Map<String, dynamic>.from(o.queryParameters));
+            final subId = '${o.queryParameters['subtitleStreamID'] ?? ''}';
+            if (subId == '0') {
+              // PMS immediately deletes transient=1 subtitles when cleared.
+              transientAlive = false;
+              return h.resolve(Response(requestOptions: o, statusCode: 200, data: {}));
+            }
+            if (subId == '216911' && !transientAlive) {
+              return h.reject(DioException(
+                requestOptions: o,
+                response: Response(requestOptions: o, statusCode: 400, data: 'Bad Request'),
+                type: DioExceptionType.badResponse,
+              ));
+            }
+            return h.resolve(Response(requestOptions: o, statusCode: 200, data: {}));
+          }
+          return h.resolve(Response(requestOptions: o, statusCode: 200, data: {}));
+        }));
+
+      final plex = PlexBackend(
+        const ServerConfig(
+            id: 'p',
+            kind: ServerKind.plex,
+            name: 'P',
+            baseUrl: 'http://plex',
+            token: 'tok'),
+        dio: dio,
+      );
+
+      // 1. Relaunch sequence: item() reads transient stream 216911, then
+      //    playback(subtitleStreamId: '') sends subtitleStreamID=0, causing PMS
+      //    to delete 216911. The returned PlaybackSource must NOT still list
+      //    deleted stream 216911!
+      final loaded = await plex.item('18574', kind: MediaKind.movie);
+      expect(loaded.versions.single.subtitles.map((s) => s.id), ['216911']);
+
+      final afterOff = await plex.playback(
+        loaded,
+        const PlaybackRequest(maxBitrateKbps: 1500, subtitleStreamId: ''),
+      );
+      expect(afterOff.subtitleStreams, isEmpty);
+
+      // 2. Even if a client still held a stale reference to 216911 and asked
+      //    for subtitleStreamId: '216911' after it vanished (400 from PMS),
+      //    playback() recovers cleanly instead of throwing 400.
+      partPuts.clear();
+      final recovered = await plex.playback(
+        loaded,
+        const PlaybackRequest(
+          maxBitrateKbps: 1500,
+          audioStreamId: '203040',
+          subtitleStreamId: '216911',
+        ),
+      );
+      expect(recovered.method, PlayMethod.transcode);
+      expect(recovered.subtitleStreams, isEmpty);
+      expect(partPuts.first['subtitleStreamID'], '216911');
+      expect(partPuts.last['subtitleStreamID'], 0);
+      expect(partPuts.last['audioStreamID'], '203040');
+    });
+
+    test('Jellyfin searches RemoteSearch/Subtitles and downloads RemoteSubtitles',
+        () async {
+      final calls = <String>[];
+      var downloaded = false;
+      final dio = Dio(BaseOptions(baseUrl: 'http://jf'))
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          calls.add('${o.method} ${o.path}');
+          if (o.path == '/Items/m1/RemoteSearch/Subtitles/spa') {
+            return h.resolve(Response(
+              requestOptions: o,
+              statusCode: 200,
+              data: jsonDecode(jsonEncode([
+                {
+                  'Id': 'sub-a',
+                  'Name': 'Movie.2024.WEB',
+                  'Format': 'srt',
+                  'ProviderName': 'OpenSubtitles',
+                  'ThreeLetterISOLanguageName': 'spa',
+                  'DownloadCount': 120,
+                },
+                {
+                  'Id': 'sub-b',
+                  'Name': 'Movie.2024.BluRay',
+                  'Format': 'srt',
+                  'ProviderName': 'OpenSubtitles',
+                  'ThreeLetterISOLanguageName': 'spa',
+                  'IsHashMatch': true,
+                  'DownloadCount': 40,
+                },
+              ])),
+            ));
+          }
+          if (o.method == 'POST' && o.path == '/Items/m1/RemoteSubtitles/sub-b') {
+            downloaded = true;
+            return h.resolve(Response(requestOptions: o, statusCode: 204));
+          }
+          if (o.method == 'GET' && o.path == '/Items/m1') {
+            return h.resolve(Response(
+              requestOptions: o,
+              statusCode: 200,
+              data: jsonDecode(jsonEncode({
+                'Id': 'm1',
+                'Type': 'Movie',
+                'Name': 'Heat',
+                'MediaSources': [
+                  {
+                    'Id': 'm1',
+                    'MediaStreams': [
+                      if (downloaded)
+                        {
+                          'Index': 3,
+                          'Type': 'Subtitle',
+                          'Codec': 'srt',
+                          'Language': 'spa',
+                          'DisplayTitle': 'Spanish (SRT)',
+                          'IsExternal': true,
+                          'IsTextSubtitleStream': true,
+                        }
+                    ],
+                  }
+                ],
+              })),
+            ));
+          }
+          h.resolve(Response(requestOptions: o, statusCode: 200, data: {}));
+        }));
+
+      final jf = JellyfinBackend(
+        const ServerConfig(
+            id: 'j', kind: ServerKind.jellyfin, name: 'J',
+            baseUrl: 'http://jf', token: 't', userId: 'u'),
+        dio: dio,
+      );
+      const movie = MediaItem(serverId: 'j', id: 'm1', kind: MediaKind.movie, title: 'Heat');
+
+      expect(jf.canSearchSubtitles(movie), isTrue);
+      final list = await jf.searchSubtitles(movie, language: 'spa');
+      expect(list.map((c) => c.id).toList(), ['sub-b', 'sub-a']);
+
+      final attached = await jf.downloadSubtitle(movie, list.first);
+      expect(calls, contains('POST /Items/m1/RemoteSubtitles/sub-b'));
+      expect(attached, isNotNull);
+      expect(attached!.url, 'http://jf/Videos/m1/m1/Subtitles/3/Stream.srt');
+    });
+
+    testWidgets(
+        'TV D-pad: pauses during subtitle search, returns gracefully when none found, and can switch language to download',
+        (tester) async {
+      final vp = FakeVideoPlayer();
+      final tracker = _TrackingDemo();
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+        backendsProvider.overrideWithValue({'demo': tracker}),
+      ]);
+      final container = ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
+      // Japanese returns 0 results in DemoBackend.
+      container
+          .read(settingsProvider.notifier)
+          .change((s) => s.copyWith(subtitleLanguage: 'jpn'));
+
+      final movies = await tracker.libraryItems(
+          const Library(serverId: 'demo', id: 'movies', title: 'Movies', kind: LibraryKind.movies));
+      playItem(tester.element(find.byType(HomeScreen)), movies.items[2]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      vp.emitStarted(const Duration(minutes: 95));
+      await tester.pump();
+
+      // Open Audio and subtitles → arrow down from Off to Search for subtitles… → OK.
+      await tester.tap(find.byTooltip('Audio and subtitles'));
+      await tester.pumpAndSettle();
+      expect(find.text('No subtitles on this video'), findsOneWidget);
+      expect(find.text('Search for subtitles…'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+
+      // Player paused while searching; empty state focuses "Back to movie".
+      expect(vp.calls, contains('pause'));
+      expect(find.text('No subtitles found for Japanese'), findsOneWidget);
+      expect(find.text('Back to movie'), findsOneWidget);
+
+      // Pressing OK on "Back to movie" closes the panel and resumes the movie
+      // cleanly with no reload and no error.
+      vp.calls.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('Search subtitles'), findsNothing);
+      expect(vp.calls, contains('play'));
+      expect(vp.opens.length, 1);
+      expect(find.text('Can\'t play this'), findsNothing);
+
+      // Open search again, switch language to English via SelectMenu, and
+      // download the first subtitle with the remote.
+      await tester.tap(find.byTooltip('Audio and subtitles'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Search for subtitles…'));
+      await tester.pumpAndSettle();
+      expect(find.text('No subtitles found for Japanese'), findsOneWidget);
+
+      await tester.tap(find.text('Japanese'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('English').last);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('BluRay'), findsOneWidget);
+      // First result is autofocused: Select downloads it, applies the external
+      // subtitle track, and resumes playback.
+      vp.calls.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Search subtitles'), findsNothing);
+      expect(
+        vp.calls.any((c) => c.startsWith('sub:https://demo.invalid/subtitles/')),
+        isTrue,
+      );
+      expect(vp.calls, contains('play'));
+      await tester.pump(const Duration(seconds: 2)); // let flash timer finish
+    });
+
+    for (final (name, size) in [
+      ('phone', const Size(390, 844)),
+      ('desktop', const Size(1440, 900)),
+    ]) {
+      testWidgets(
+          '$name: transcode download reloads stream and download failure stays in panel',
+          (tester) async {
+        final vp = FakeVideoPlayer();
+        final failing = _FailingDownloadDemo();
+        await _pump(tester, size, overrides: [
+          videoPlayerFactoryProvider.overrideWithValue(() => vp),
+          backendsProvider.overrideWithValue({'demo': failing}),
+        ]);
+        final container =
+            ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
+        container
+            .read(settingsProvider.notifier)
+            .change((s) => s.copyWith(maxBitrateKbps: 1500));
+
+        final movies = await failing.libraryItems(const Library(
+            serverId: 'demo',
+            id: 'movies',
+            title: 'Movies',
+            kind: LibraryKind.movies));
+        playItem(tester.element(find.byType(HomeScreen)), movies.items[3]);
+        for (var i = 0; i < 5 && vp.opens.isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(vp.opens, hasLength(1));
+        vp.emitStarted(const Duration(minutes: 100));
+        await tester.pump();
+
+        await tester.tap(find.byTooltip('Audio and subtitles'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Search for subtitles…'));
+        await tester.pumpAndSettle();
+
+        // First attempt fails: panel stays open and shows the error snackbar.
+        await tester.tap(find.textContaining('BluRay'));
+        await tester.pumpAndSettle();
+        expect(find.text('OpenSubtitles is temporarily unavailable.'),
+            findsOneWidget);
+        expect(find.text('Search subtitles'), findsOneWidget);
+
+        // Second attempt succeeds: reloads the transcode stream with the new subtitle.
+        failing.shouldFail = false;
+        await tester.tap(find.textContaining('BluRay'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        vp.emitStarted(const Duration(minutes: 100));
+        expect(failing.lastSubtitleId, isNotEmpty);
+        await tester.pump(const Duration(seconds: 2));
+      });
+    }
+
+    test('Jellyfin downloadSubtitle returns null when no new stream was attached',
+        () async {
+      final dio = Dio(BaseOptions(baseUrl: 'http://jf'))
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          if (o.method == 'POST') {
+            return h.resolve(Response(requestOptions: o, statusCode: 204));
+          }
+          return h.resolve(Response(
+            requestOptions: o,
+            statusCode: 200,
+            data: jsonDecode(jsonEncode({
+              'Id': 'm1',
+              'Type': 'Movie',
+              'Name': 'Heat',
+              'MediaSources': [
+                {
+                  'Id': 'm1',
+                  'MediaStreams': [
+                    {
+                      'Index': 2,
+                      'Type': 'Subtitle',
+                      'Codec': 'srt',
+                      'Language': 'fra',
+                      'DisplayTitle': 'French (SRT)',
+                    }
+                  ],
+                }
+              ],
+            })),
+          ));
+        }));
+      final jf = JellyfinBackend(
+        const ServerConfig(
+            id: 'j',
+            kind: ServerKind.jellyfin,
+            name: 'J',
+            baseUrl: 'http://jf',
+            token: 't',
+            userId: 'u'),
+        dio: dio,
+      );
+      // Unpopulated MediaItem (like from a list): must still snapshot existing
+      // streams first and not return the pre-existing French track as "new".
+      const bare =
+          MediaItem(serverId: 'j', id: 'm1', kind: MediaKind.movie, title: 'Heat');
+      const cand = SubtitleCandidate(
+          id: 'sub-en', title: 'Heat.en', languageCode: 'eng');
+      expect(await jf.downloadSubtitle(bare, cand), isNull);
+      expect(iso639_1('fre'), 'fr');
+      expect(iso639_1('ger'), 'de');
+    });
+
+    testWidgets(
+        'burned-in transcode subtitles are not double-loaded in mpv, and panel timer + TV Back in SelectMenu behave cleanly',
+        (tester) async {
+      final vp = FakeVideoPlayer();
+      final burned = _BurnedTranscodeDemo();
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+        backendsProvider.overrideWithValue({'demo': burned}),
+      ]);
+      final container =
+          ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
+      container.read(settingsProvider.notifier).change(
+          (s) => s.copyWith(maxBitrateKbps: 1500, subtitleLanguage: 'eng'));
+
+      final movies = await burned.libraryItems(const Library(
+          serverId: 'demo',
+          id: 'movies',
+          title: 'Movies',
+          kind: LibraryKind.movies));
+      playItem(tester.element(find.byType(HomeScreen)), movies.items.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      vp.emitStarted(
+        const Duration(minutes: 90),
+        tracks: const Tracks(audio: [AudioTrack('1', 'English', 'eng')]),
+      );
+      await tester.pump();
+
+      // Server burned the subtitle into the video stream: libmpv must NOT also
+      // load the sidecar URL via sub-add.
+      expect(vp.calls.where((c) => c.startsWith('sub:http')), isEmpty);
+
+      // Open Audio and subtitles → Search for subtitles…; even if playing
+      // emits true asynchronously, controls must NOT auto-hide after 5s while
+      // SubtitleSearchPanel is open.
+      await tester.tap(find.byTooltip('Audio and subtitles'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Search for subtitles…'));
+      await tester.pumpAndSettle();
+      vp.emitPlaying(true);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.byTooltip('Audio and subtitles', skipOffstage: false),
+          findsOneWidget);
+      final openerExcluded = tester
+          .widgetList<ExcludeFocus>(find.ancestor(
+            of: find.byTooltip('Audio and subtitles'),
+            matching: find.byType(ExcludeFocus),
+          ))
+          .any((e) => e.excluding);
+      expect(openerExcluded, isFalse);
+
+      // Open the language SelectMenu with D-pad keys, then press Back: only
+      // the dropdown closes, keeping SubtitleSearchPanel open!
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('Spanish'), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Spanish'), findsNothing);
+      expect(find.text('Search subtitles'), findsOneWidget);
+    });
+
+    testWidgets(
+        'selecting a vanished transcode subtitle resets to Off with a notice and keeps playing',
+        (tester) async {
+      final vp = FakeVideoPlayer();
+      final vanishing = _VanishingSubTranscodeDemo();
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+        backendsProvider.overrideWithValue({'demo': vanishing}),
+      ]);
+      final container =
+          ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
+      container
+          .read(settingsProvider.notifier)
+          .change((s) => s.copyWith(maxBitrateKbps: 1500));
+
+      final movies = await vanishing.libraryItems(const Library(
+          serverId: 'demo',
+          id: 'movies',
+          title: 'Movies',
+          kind: LibraryKind.movies));
+      playItem(tester.element(find.byType(HomeScreen)), movies.items.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      vp.emitStarted(const Duration(minutes: 110));
+      await tester.pump();
+
+      // Stream vanishes on the server while the player still had it cached.
+      vanishing.subGone = true;
+      await tester.tap(find.byTooltip('Audio and subtitles'));
+      await tester.pumpAndSettle();
+      expect(find.text('English'), findsOneWidget);
+
+      await tester.tap(find.text('English'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      vp.emitStarted(const Duration(minutes: 110));
+      await tester.pump();
+
+      // No 400 / "Can't play this" screen: flashes notice and drops the dead track.
+      expect(find.text('Can\'t play this'), findsNothing);
+      expect(find.text('That subtitle is no longer available'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Audio and subtitles'));
+      await tester.pumpAndSettle();
+      expect(find.text('No subtitles on this video'), findsOneWidget);
+      expect(find.text('English'), findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+    });
+  });
+
+  group('TV overlay and error popup buttons', () {
+    testWidgets(
+        'TV: player error overlay focuses Try again, keeps focus past hide timer, and D-pad clicks Try again and Back',
+        (tester) async {
+      final vp = FakeVideoPlayer();
+      final flaky = _FlakyPlaybackDemo()..failPlayback = false;
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+        backendsProvider.overrideWithValue({'demo': flaky}),
+      ]);
+
+      final movies = await flaky.libraryItems(const Library(
+          serverId: 'demo',
+          id: 'movies',
+          title: 'Movies',
+          kind: LibraryKind.movies));
+      playItem(tester.element(find.byType(HomeScreen)), movies.items.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      vp.emitStarted(const Duration(minutes: 90));
+      await tester.pump();
+
+      // Let the 4 s player controls auto-hide timer expire so _controls == false,
+      // then trigger a reload that fails with a server error overlay.
+      await tester.pump(const Duration(seconds: 5));
+      flaky.failPlayback = true;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      await tester.tap(find.byTooltip('Quality and playback'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('480p · 1.5 Mbps'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('Can\'t play this'), findsOneWidget);
+
+      String? focusedButtonText() {
+        final ctx = FocusManager.instance.primaryFocus?.context;
+        if (ctx == null) return null;
+        Text? label;
+        void findText(Element e) {
+          if (e.widget is Text) {
+            label ??= e.widget as Text;
+            return;
+          }
+          e.visitChildren(findText);
+        }
+
+        (ctx as Element).visitChildren(findText);
+        return label?.data;
+      }
+
+      // Try again must immediately hold primary focus, and the 4 s hide timer
+      // must NOT steal focus onto _rootFocus.
+      expect(focusedButtonText(), 'Try again');
+      await tester.pump(const Duration(seconds: 5));
+      expect(focusedButtonText(), 'Try again');
+      for (final t in ['Try again', 'Try transcoding', 'Back']) {
+        final f = find.text(t);
+        // ignore: avoid_print
+        if (f.evaluate().isNotEmpty) print('DEBUG $t ${tester.getRect(f.first)}');
+      }
+
+      // Right moves along the buttons and Left comes back (the player's
+      // skip back/forward must not swallow the arrows).
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(focusedButtonText(), isIn(['Try transcoding', 'Back']));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(focusedButtonText(), 'Try again');
+
+      // Pressing OK (Select) on Try again retries playback and recovers when
+      // the server succeeds.
+      flaky.failPlayback = false;
+      final opensBefore = vp.opens.length;
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      vp.emitStarted(const Duration(minutes: 90));
+      await tester.pump();
+      expect(find.text('Can\'t play this'), findsNothing);
+      expect(vp.opens.length, opensBefore + 1);
+
+      // Fail once more; Right until Back, then OK closes the player.
+      flaky.failPlayback = true;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      await tester.tap(find.byTooltip('Quality and playback'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Original'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Can\'t play this'), findsOneWidget);
+      expect(focusedButtonText(), 'Try again');
+      for (var i = 0; i < 3 && focusedButtonText() != 'Back'; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+      }
+      expect(focusedButtonText(), 'Back');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerScreen), findsNothing);
+    });
+
+    testWidgets(
+        'TV: MessageView.error focuses Try again for remote OK, and dialog TextButtons show a white focus ring',
+        (tester) async {
+      final flaky = _FlakyItemDemo()..failItem = true;
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        backendsProvider.overrideWithValue({'demo': flaky}),
+      ]);
+
+      final movies = await flaky.libraryItems(const Library(
+          serverId: 'demo',
+          id: 'movies',
+          title: 'Movies',
+          kind: LibraryKind.movies));
+      openItem(tester.element(find.byType(HomeScreen)), movies.items.first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Something went wrong'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+
+      // Try again has primary focus right away so pressing OK retries and loads.
+      flaky.failItem = false;
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('Something went wrong'), findsNothing);
+      expect(find.text(movies.items.first.title), findsWidgets);
+
+      // TextButtons in dialogs carry a visible white focus border on TV.
+      final side = Theme.of(tester.element(find.byType(Scaffold).first))
+          .textButtonTheme
+          .style
+          ?.side
+          ?.resolve({WidgetState.focused});
+      expect(side?.color, Colors.white);
+      expect(side?.width, greaterThanOrEqualTo(2));
+    });
   });
 }
 
@@ -8793,4 +9840,293 @@ class BigMusicDemo extends DemoBackend {
   @override
   Future<List<MediaItem>> children(MediaItem parent) async =>
       parent.id.startsWith('ba') ? const [] : super.children(parent);
+}
+
+class FakeVideoPlayer implements VideoPlayer {
+  FakeVideoPlayer({this.autoStart = true});
+  final bool autoStart;
+
+  final opens = <String>[];
+  final calls = <String>[];
+  SubtitleTrack currentSubtitle = SubtitleTrack.no();
+  AudioTrack currentAudio = AudioTrack.auto();
+
+  final _position = StreamController<Duration>.broadcast(sync: true);
+  final _buffer = StreamController<Duration>.broadcast(sync: true);
+  final _duration = StreamController<Duration>.broadcast(sync: true);
+  final _playing = StreamController<bool>.broadcast(sync: true);
+  final _buffering = StreamController<bool>.broadcast(sync: true);
+  final _volume = StreamController<double>.broadcast(sync: true);
+  final _tracks = StreamController<Tracks>.broadcast(sync: true);
+  final _track = StreamController<Track>.broadcast(sync: true);
+  final _completed = StreamController<bool>.broadcast(sync: true);
+  final _error = StreamController<String>.broadcast(sync: true);
+
+  @override
+  Stream<Duration> get position => _position.stream;
+  @override
+  Stream<Duration> get buffer => _buffer.stream;
+  @override
+  Stream<Duration> get duration => _duration.stream;
+  @override
+  Stream<bool> get playing => _playing.stream;
+  @override
+  Stream<bool> get buffering => _buffering.stream;
+  @override
+  Stream<double> get volume => _volume.stream;
+  @override
+  Stream<Tracks> get tracks => _tracks.stream;
+  @override
+  Stream<Track> get track => _track.stream;
+  @override
+  Stream<bool> get completed => _completed.stream;
+  @override
+  Stream<String> get error => _error.stream;
+
+  void emitStarted(Duration d, {Tracks? tracks}) {
+    _duration.add(d);
+    _buffering.add(false);
+    _playing.add(true);
+    if (tracks != null) _tracks.add(tracks);
+  }
+
+  void emitPlaying(bool v) => _playing.add(v);
+
+  void emitError(String msg) => _error.add(msg);
+
+  @override
+  Future<void> open(String url,
+      {Map<String, String>? headers, Duration? start}) async {
+    opens.add(url);
+    calls.add('open');
+    if (autoStart) {
+      _playing.add(true);
+      _buffering.add(false);
+    }
+  }
+
+  @override
+  Future<void> play() async {
+    calls.add('play');
+    _playing.add(true);
+  }
+
+  @override
+  Future<void> pause() async {
+    calls.add('pause');
+    _playing.add(false);
+  }
+
+  @override
+  Future<void> playOrPause() async => calls.add('playOrPause');
+  @override
+  Future<void> seek(Duration to) async {
+    calls.add('seek:${to.inSeconds}');
+    _position.add(to);
+  }
+
+  @override
+  Future<void> setRate(double rate) async => calls.add('rate:$rate');
+  @override
+  Future<void> setVolume(double volume) async => _volume.add(volume);
+  @override
+  Future<void> setAudioTrack(AudioTrack t) async {
+    calls.add('audio:${t.id}');
+    currentAudio = t;
+    _track.add(Track(audio: currentAudio, subtitle: currentSubtitle));
+  }
+
+  @override
+  Future<void> setSubtitleTrack(SubtitleTrack t) async {
+    calls.add('sub:${t.id}');
+    currentSubtitle = t;
+    _track.add(Track(audio: currentAudio, subtitle: currentSubtitle));
+  }
+
+  @override
+  Widget buildVideo(BoxFit fit) => const ColoredBox(color: Colors.black);
+
+  @override
+  Future<void> dispose() async {
+    calls.add('dispose');
+    await Future.wait([
+      _position.close(),
+      _buffer.close(),
+      _duration.close(),
+      _playing.close(),
+      _buffering.close(),
+      _volume.close(),
+      _tracks.close(),
+      _track.close(),
+      _completed.close(),
+      _error.close(),
+    ]);
+  }
+}
+
+class _TrackingDemo extends DemoBackend {
+  _TrackingDemo() : super(demoServer);
+  final events = <String>[];
+
+  @override
+  Future<PlaybackSource> playback(MediaItem item, PlaybackRequest request) {
+    events.add('playback');
+    return super.playback(item, request);
+  }
+
+  @override
+  Future<void> reportProgress(MediaItem item, PlaybackSource source,
+      Duration position, PlayState state) {
+    events.add('report:${state.name}');
+    return super.reportProgress(item, source, position, state);
+  }
+}
+
+class _FailingDownloadDemo extends DemoBackend {
+  _FailingDownloadDemo() : super(demoServer);
+  bool shouldFail = true;
+  String? lastSubtitleId;
+
+  @override
+  Future<PlaybackSource> playback(MediaItem item, PlaybackRequest request) {
+    lastSubtitleId = request.subtitleStreamId;
+    return super.playback(item, request);
+  }
+
+  @override
+  Future<MediaStreamInfo?> downloadSubtitle(
+    MediaItem item,
+    SubtitleCandidate subtitle, {
+    String? versionId,
+  }) async {
+    if (shouldFail) {
+      throw const BackendException('OpenSubtitles is temporarily unavailable.');
+    }
+    return super.downloadSubtitle(item, subtitle, versionId: versionId);
+  }
+}
+
+class _BurnedTranscodeDemo extends DemoBackend {
+  _BurnedTranscodeDemo() : super(demoServer);
+
+  static const _sub = MediaStreamInfo(
+    id: 'burned-1',
+    type: StreamType.subtitle,
+    title: 'English',
+    language: 'eng',
+    isExternal: true,
+    url: 'http://plex.invalid/library/streams/burned-1?X-Plex-Token=tok',
+  );
+
+  @override
+  Future<MediaItem> item(String id, {MediaKind? kind}) async {
+    final base = await super.item(id, kind: kind);
+    final v = base.versions.first;
+    return MediaItem(
+      serverId: base.serverId,
+      id: base.id,
+      kind: base.kind,
+      title: base.title,
+      versions: [
+        MediaVersion(
+          id: v.id,
+          bitrateKbps: 9500,
+          streams: const [_sub],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<PlaybackSource> playback(
+      MediaItem item, PlaybackRequest request) async {
+    final base = await super.playback(item, request);
+    return PlaybackSource(
+      url: base.url,
+      method: PlayMethod.transcode,
+      sessionId: base.sessionId,
+      version: base.version,
+      subtitleStreams: const [_sub],
+      burnsSubtitles: true,
+    );
+  }
+}
+
+class _VanishingSubTranscodeDemo extends DemoBackend {
+  _VanishingSubTranscodeDemo() : super(demoServer);
+  bool subGone = false;
+
+  static const _sub = MediaStreamInfo(
+    id: 'gone-1',
+    type: StreamType.subtitle,
+    title: 'English',
+    language: 'eng',
+    isExternal: true,
+    url: 'http://plex.invalid/library/streams/gone-1?X-Plex-Token=tok',
+  );
+
+  @override
+  Future<MediaItem> item(String id, {MediaKind? kind}) async {
+    final base = await super.item(id, kind: kind);
+    final v = base.versions.first;
+    return MediaItem(
+      serverId: base.serverId,
+      id: base.id,
+      kind: base.kind,
+      title: base.title,
+      versions: [
+        MediaVersion(
+          id: v.id,
+          bitrateKbps: 9500,
+          streams: subGone ? const [] : const [_sub],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<PlaybackSource> playback(
+      MediaItem item, PlaybackRequest request) async {
+    final base = await super.playback(item, request);
+    final subs = subGone ? const <MediaStreamInfo>[] : const [_sub];
+    return PlaybackSource(
+      url: base.url,
+      method: PlayMethod.transcode,
+      sessionId: base.sessionId,
+      version: MediaVersion(
+        id: base.version?.id ?? 'v1',
+        bitrateKbps: 9500,
+        streams: subs,
+      ),
+      subtitleStreams: subs,
+      burnsSubtitles: true,
+    );
+  }
+}
+
+class _FlakyPlaybackDemo extends DemoBackend {
+  _FlakyPlaybackDemo() : super(demoServer);
+  bool failPlayback = false;
+
+  @override
+  Future<PlaybackSource> playback(
+      MediaItem item, PlaybackRequest request) async {
+    if (failPlayback) {
+      throw const BackendException('The server answered with an error (400).');
+    }
+    return super.playback(item, request);
+  }
+}
+
+class _FlakyItemDemo extends DemoBackend {
+  _FlakyItemDemo() : super(demoServer);
+  bool failItem = false;
+
+  @override
+  Future<MediaItem> item(String id, {MediaKind? kind}) async {
+    if (failItem) {
+      throw const BackendException('Server temporarily unreachable.');
+    }
+    return super.item(id, kind: kind);
+  }
 }

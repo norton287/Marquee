@@ -490,7 +490,11 @@ class _SeerrDetailPanelState extends ConsumerState<SeerrDetailPanel> {
         if (requestable)
           FilledButton.icon(
             autofocus: true,
-            onPressed: _sending ? null : () => _request(item),
+            // Never disabled while sending: a disabled button drops the
+            // remote's focus, leaving nothing focused when an error returns.
+            onPressed: () {
+              if (!_sending) _request(item);
+            },
             icon: _sending
                 ? const SizedBox(
                     width: 18,

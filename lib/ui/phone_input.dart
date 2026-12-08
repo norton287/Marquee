@@ -130,7 +130,7 @@ class _PhoneInputDialogState extends State<_PhoneInputDialog> {
   @override
   Widget build(BuildContext context) {
     final session = _session;
-    return AlertDialog(
+    return FocusTrap(child: AlertDialog(
       icon: const Icon(Icons.phone_android_rounded),
       title: Text('Type "${widget.label}" on your phone'),
       content: SizedBox(
@@ -207,6 +207,6 @@ class _PhoneInputDialogState extends State<_PhoneInputDialog> {
           child: const Text('Cancel'),
         ),
       ],
-    );
+    ));
   }
 }

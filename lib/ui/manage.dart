@@ -126,7 +126,7 @@ class ManageButton extends ConsumerWidget {
       case ManageAction.unmatch:
         final ok = await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
+          builder: (context) => FocusTrap(child: AlertDialog(
             title: Text('Unmatch ${item.title}?'),
             content: const Text('The server forgets what this title was '
                 'matched to and keeps only what it can read from the file.'),
@@ -141,7 +141,7 @@ class ManageButton extends ConsumerWidget {
                 child: const Text('Unmatch'),
               ),
             ],
-          ),
+          )),
         );
         if (ok != true) return;
         try {
@@ -185,7 +185,7 @@ class _DeleteDialog extends StatelessWidget {
       _ => "this movie's files",
     };
     final error = Theme.of(context).colorScheme.error;
-    return AlertDialog(
+    return FocusTrap(child: AlertDialog(
       icon: Icon(
           playlist
               ? Icons.playlist_remove_rounded
@@ -213,7 +213,7 @@ class _DeleteDialog extends StatelessWidget {
           child: const Text('Delete'),
         ),
       ],
-    );
+    ));
   }
 }
 
