@@ -388,7 +388,28 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         : false;
     final remaining = (item.duration ?? Duration.zero) - item.viewOffset;
 
-    return Wrap(
+    // When focus comes back up here from the listing below (or is restored
+    // here on return from the player / Now playing), scroll to the top:
+    // directional traversal's minimal reveal otherwise pins these buttons
+    // at the top edge with the header image cut off above them, and no
+    // further Up ever brings the top of the page back (TV).
+    return Builder(
+      builder: (context) => Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (focused) {
+          if (!focused) return;
+          final position = Scrollable.of(context).position;
+          if (position.pixels <= 0) return;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted) {
+              position.animateTo(0,
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic);
+            }
+          });
+        },
+        child: Wrap(
       spacing: 10,
       runSpacing: 10,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -479,6 +500,8 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             ),
           ),
       ],
+        ),
+      ),
     );
   }
 

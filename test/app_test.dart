@@ -603,6 +603,80 @@ void main() {
     expect(find.text('Shuffle'), findsOneWidget);
   });
 
+  testWidgets(
+      'TV: coming back up to the header Play button restores the top of the page, header image whole',
+      (tester) async {
+    await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+      trackPlayerFactoryProvider.overrideWithValue(() => FakeTrackPlayer()),
+    ]);
+    tester.view.devicePixelRatio = 2;
+    await tester.pumpAndSettle();
+    final demo = DemoBackend(demoServer);
+    final music = await demo.libraryItems(const Library(
+        serverId: 'demo',
+        id: 'music',
+        title: 'Music',
+        kind: LibraryKind.music));
+    openItem(tester.element(find.byType(HomeScreen)), music.items.first);
+    await tester.pumpAndSettle();
+
+    final playFinder = find.text('Play', skipOffstage: false);
+    double scrollPx() =>
+        Scrollable.of(tester.element(playFinder)).position.pixels;
+    String? focusedLabel() {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      if (ctx == null) return null;
+      Text? label;
+      void findText(Element e) {
+        if (label != null) return;
+        if (e.widget is Text) {
+          label = e.widget as Text;
+          return;
+        }
+        e.visitChildren(findText);
+      }
+
+      (ctx as Element).visitChildren(findText);
+      return label?.data;
+    }
+
+    final initialPlayTop = tester.getTopLeft(playFinder).dy;
+    expect(scrollPx(), 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    bool inMini() =>
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<MiniPlayer>() !=
+        null;
+    for (var i = 0; i < 80 && !inMini(); i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(inMini(), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlayingPanel), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+
+    // Back up through the tracks to the header buttons. Traversal's minimal
+    // reveal used to pin Play at the top edge (poster cut off above it,
+    // further Up doing nothing); the page must return to its top instead.
+    for (var i = 0; i < 20; i++) {
+      if (focusedLabel() == 'Play' || focusedLabel() == 'Shuffle') break;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpAndSettle();
+    expect(focusedLabel(), isIn(['Play', 'Shuffle']));
+    expect(scrollPx(), closeTo(0, 0.5));
+    expect(tester.getTopLeft(playFinder).dy, closeTo(initialPlayTop, 1));
+  });
+
   testWidgets('search finds demo titles across kinds', (tester) async {
     await _pump(tester, const Size(390, 844));
     await tester.tap(find.text('Search').last);
