@@ -19,6 +19,10 @@ class LibraryPages extends ChangeNotifier {
   final _pages = <int, List<MediaItem>>{};
   final _loading = <int, Future<void>>{};
   final _failed = <int>{};
+
+  /// Pages that arrived short although the list goes on past them: their
+  /// tail places are grey, and they may load again (see [_fetch]).
+  final _incomplete = <int>{};
   int _total = 0;
   bool _started = false;
   Object? _error;
@@ -53,6 +57,7 @@ class LibraryPages extends ChangeNotifier {
     _pages.clear();
     _loading.clear();
     _failed.clear();
+    _incomplete.clear();
     _total = 0;
     _started = false;
     _error = null;
@@ -66,9 +71,8 @@ class LibraryPages extends ChangeNotifier {
   void want(int index) {
     if (!_started || index < 0 || index >= _total) return;
     final p = index ~/ pageSize;
-    if (_pages.containsKey(p) || _loading.containsKey(p) || _failed.contains(p)) {
-      return;
-    }
+    if (_loading.containsKey(p) || _failed.contains(p)) return;
+    if (_pages.containsKey(p) && !_incomplete.contains(p)) return;
     _fetch(p);
   }
 
@@ -76,7 +80,7 @@ class LibraryPages extends ChangeNotifier {
   Future<void> ensure(int index) async {
     if (!_started || index < 0 || index >= _total) return;
     final p = index ~/ pageSize;
-    if (_pages.containsKey(p)) return;
+    if (_pages.containsKey(p) && !_incomplete.contains(p)) return;
     _failed.remove(p);
     await (_loading[p] ?? _fetch(p));
   }
@@ -139,16 +143,58 @@ class LibraryPages extends ChangeNotifier {
       try {
         final page = await load(p * pageSize, pageSize);
         if (gen != _generation) return;
-        _pages[p] = page.items;
         if (!_started) {
           _started = true;
           _total = page.total;
         }
-        // The server's total can be too big: the list ends at the first
-        // short page.
-        if (page.items.length < pageSize) {
-          final end = p * pageSize + page.items.length;
-          if (end < _total) _total = end;
+        final short = page.items.length < pageSize;
+        // The last page the server's total claims is short by design.
+        // A short page before that is either the real end (the total
+        // overstated the list) or one read that came back shortchanged
+        // (a busy server, a scan in flight): taking it as the end would
+        // cut off everything after it over a single glitch. The next
+        // page says which: empty, and the list really ends here.
+        final lastClaimed = _total > 0 && (p + 1) * pageSize >= _total;
+        if (short && !lastClaimed) {
+          final next = await load((p + 1) * pageSize, pageSize);
+          if (gen != _generation) return;
+          if (next.items.isEmpty) {
+            _pages[p] = page.items;
+            _incomplete.remove(p);
+            final end = p * pageSize + page.items.length;
+            if (end < _total) _total = end;
+          } else {
+            // The list goes on, so this page missed items once: ask
+            // again before showing anything.
+            final retry = await load(p * pageSize, pageSize);
+            if (gen != _generation) return;
+            if (!_pages.containsKey(p + 1)) {
+              _pages[p + 1] = next.items;
+              if (next.items.length < pageSize) {
+                _incomplete.add(p + 1);
+                _failed.add(p + 1);
+              }
+            }
+            if (retry.items.length == pageSize) {
+              _pages[p] = retry.items;
+              _incomplete.remove(p);
+              _failed.remove(p);
+            } else {
+              // Still short: show what arrived, keep the tail reachable
+              // and let a later retry ([retryFailed]) try this page again.
+              _pages[p] = retry.items;
+              _incomplete.add(p);
+              _failed.add(p);
+              _pageError = StateError('That part of the library came back incomplete.');
+            }
+          }
+        } else {
+          _pages[p] = page.items;
+          _incomplete.remove(p);
+          if (short) {
+            final end = p * pageSize + page.items.length;
+            if (end < _total) _total = end;
+          }
         }
       } catch (e) {
         if (gen != _generation) return;

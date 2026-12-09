@@ -7904,8 +7904,9 @@ void main() {
         filters: {'genre': [FilterValue('36814', 'Pop/Rock')]}));
     expect(page.items.single.kind, MediaKind.track);
     expect(uris.last.queryParameters, allOf(containsPair('type', '10'),
-        // Ties (most songs share a play count) by title: pages stay stable.
-        containsPair('sort', 'viewCount:desc,titleSort'), containsPair('genre', '36814')));
+        // Ties (most songs share a play count) by title, then id: pages
+        // stay stable between requests.
+        containsPair('sort', 'viewCount:desc,titleSort,id'), containsPair('genre', '36814')));
     await plex.filterCategories(music, view: LibraryView.tracks);
     expect(uris.last.path, '/library/sections/7/filters');
     expect(uris.last.queryParameters['type'], '10');

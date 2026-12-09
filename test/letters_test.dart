@@ -229,6 +229,41 @@ void main() {
       expect(short.total, 160);
     });
 
+    test('a transient short mid-list page is refetched, not taken as the end', () async {
+      final pages = LibraryPages();
+      var shortOnce = true;
+      await pages.reset((start, limit) async {
+        calls.add((start, limit));
+        if (start == 60 && shortOnce) {
+          shortOnce = false;
+          return Paged(all.skip(start).take(59).toList(), all.length);
+        }
+        return Paged(all.skip(start).take(limit).toList(), all.length);
+      });
+      await pages.ensure(70);
+      expect(pages.total, 250); // not shrunk to the short page's end (119)
+      expect(pages.at(70)?.title, 'A70');
+      expect(pages.at(119)?.title, 'A119');
+    });
+
+    test('a page that stays short while the list goes on keeps the tail and can retry', () async {
+      final pages = LibraryPages();
+      await pages.reset((start, limit) async {
+        calls.add((start, limit));
+        return Paged(all.skip(start).take(start == 60 ? 59 : limit).toList(), all.length);
+      });
+      await pages.ensure(70);
+      expect(pages.total, 250);
+      expect(pages.at(60)?.title, 'A60'); // what arrived shows
+      expect(pages.at(119), isNull); // the missing place stays grey
+      expect(pages.at(120)?.title, 'A120'); // the next page was verified and kept
+      final before = calls.where((c) => c.$1 == 60).length;
+      pages.retryFailed();
+      await pages.ensure(119);
+      expect(calls.where((c) => c.$1 == 60).length, greaterThan(before));
+      expect(pages.total, 250);
+    });
+
     test("a stale query's page never lands", () async {
       final pages = LibraryPages();
       final slow = Completer<Paged>();

@@ -761,9 +761,12 @@ class PlexBackend extends MediaBackend {
     };
     final c = await _get('/library/sections/${library.id}/all', {
       ..._listParams(library, query),
-      // Most played: most songs share a count; ties by title keep pages stable.
+      // Ties keep pages stable: most songs share a play count (by title),
+      // and equal keys generally fall back to the item id (verified on
+      // PMS 1.43), so adjacent pages can't swap or drop boundary items
+      // between requests.
       'sort': '$sort${query.descending ? ':desc' : ''}'
-          '${query.sort == SortField.plays ? ',titleSort' : ''}',
+          '${query.sort == SortField.plays ? ',titleSort' : ''},id',
       'X-Plex-Container-Start': start,
       'X-Plex-Container-Size': limit,
     });
