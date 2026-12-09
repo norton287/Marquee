@@ -178,6 +178,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   /// "Try again" on the error screen: the remote starts there.
   final _retryFocus = FocusNode(debugLabel: 'error: try again');
+  final _transcodeFocus = FocusNode(debugLabel: 'error: try transcoding');
+  final _backFocus = FocusNode(debugLabel: 'error: back');
   // The Up next card's buttons: explicit routes to and from them, since the
   // geometric search lost the remote near them (TV, 2026-11-30).
   final _nextPlayFocus = FocusNode(debugLabel: 'up next: play now');
@@ -492,6 +494,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _error != null) _retryFocus.requestFocus();
     });
+  }
+
+  /// Cycles the error screen's buttons with the remote. The nested focus
+  // scopes (the player's root Focus wraps the error overlay) confuse the
+  // framework's directional traversal, so step through the buttons
+  // explicitly instead of relying on geometric focus search (TV).
+  void _moveErrorFocus(bool next) {
+    final direct =
+        !_forceTranscode && _source?.method != PlayMethod.transcode;
+    final nodes = <FocusNode>[_retryFocus, if (direct) _transcodeFocus, _backFocus];
+    final index = nodes.indexWhere((node) => node.hasPrimaryFocus);
+    final nextIndex = index < 0
+        ? 0
+        : (index + (next ? 1 : nodes.length - 1)) % nodes.length;
+    nodes[nextIndex].requestFocus();
   }
 
   Future<void> _loadExtras(MediaBackend backend, MediaItem item) async {
@@ -889,6 +906,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _retryFocus.requestFocus();
         return KeyEventResult.handled;
       }
+      // Cycle the error screen's buttons with the remote. The nested focus
+      // scopes confuse the framework's directional traversal, so step
+      // through the buttons explicitly (TV, 2026-12-08): an unhandled Up
+      // landed on the whole-screen _rootFocus, stranding the remote there
+      // with no button highlighted.
+      if (key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight ||
+          key == LogicalKeyboardKey.arrowUp ||
+          key == LogicalKeyboardKey.arrowDown) {
+        _moveErrorFocus(key == LogicalKeyboardKey.arrowRight ||
+            key == LogicalKeyboardKey.arrowDown);
+        return KeyEventResult.handled;
+      }
       return KeyEventResult.ignored;
     }
     final repeat = event is KeyRepeatEvent;
@@ -1107,6 +1137,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _rootFocus.dispose();
     _playFocus.dispose();
     _retryFocus.dispose();
+    _transcodeFocus.dispose();
+    _backFocus.dispose();
     _nextPlayFocus.dispose();
     _nextDismissFocus.dispose();
     super.dispose();
@@ -1204,7 +1236,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       color: Colors.black87,
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
+          // Wide enough that the action buttons stay on one row on TV, so
+          // D-pad left/right can move between them (a 440 cap made them wrap
+          // vertically and left the remote stuck on the first button).
+          constraints: const BoxConstraints(maxWidth: 700),
           child: Padding(
             padding: const EdgeInsets.all(28),
             child: Column(
@@ -1233,6 +1268,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                     if (direct)
                       OutlinedButton(
+                        focusNode: _transcodeFocus,
                         onPressed: () {
                           _forceTranscode = true;
                           _load(at: _position.value);
@@ -1240,7 +1276,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         child: const Text('Try transcoding'),
                       ),
                     OutlinedButton(
-                        onPressed: _close, child: const Text('Back')),
+                      focusNode: _backFocus,
+                      onPressed: _close, child: const Text('Back')),
                   ],
                 ),
               ],

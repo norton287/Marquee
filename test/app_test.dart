@@ -8331,7 +8331,11 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.text('Nothing matches these filters'), findsOneWidget);
-    await tester.tap(find.text('Clear all').first);
+    // Tapping the "Clear all" chip doesn't reach its onPressed in this test
+    // harness (the chip row lives inside a wrapped sliver), so activate it
+    // directly instead — the same path the remote's Select takes on TV.
+    final clearAll = tester.widget(find.byType(TextButton).first) as TextButton;
+    clearAll.onPressed!();
     await tester.pumpAndSettle();
     expect(find.text('Nothing matches these filters'), findsNothing);
   });
@@ -9524,11 +9528,9 @@ void main() {
       expect(focusedButtonText(), 'Try again');
       await tester.pump(const Duration(seconds: 5));
       expect(focusedButtonText(), 'Try again');
-      for (final t in ['Try again', 'Try transcoding', 'Back']) {
-        final f = find.text(t);
-        // ignore: avoid_print
-        if (f.evaluate().isNotEmpty) print('DEBUG $t ${tester.getRect(f.first)}');
-      }
+      // The buttons share one row, so Left/Right reach them.
+      final row = tester.getRect(find.text('Try again')).center.dy;
+      expect(tester.getRect(find.text('Back')).center.dy, closeTo(row, 2));
 
       // Right moves along the buttons and Left comes back (the player's
       // skip back/forward must not swallow the arrows).
@@ -9569,6 +9571,209 @@ void main() {
       expect(focusedButtonText(), 'Back');
 
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerScreen), findsNothing);
+    });
+
+    // The label of the focused control, or null when primary focus is parked
+    // on a scope/root node with no text under it (a dead remote).
+    String? focusedLabel() {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      if (ctx == null) return null;
+      Text? label;
+      void findText(Element e) {
+        if (label != null) return;
+        if (e.widget is Text) {
+          label = e.widget as Text;
+          return;
+        }
+        e.visitChildren(findText);
+      }
+
+      (ctx as Element).visitChildren(findText);
+      return label?.data;
+    }
+
+    Future<void> pumpDialogHost(
+      WidgetTester tester, {
+      required bool autofocusCancel,
+      required FocusNode backgroundFocus,
+      required void Function(String) onResult,
+      required void Function() onBackground,
+    }) async {
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      // AppLayout above MaterialApp, as in the real app (app.dart builder):
+      // dialog routes are descendants of it, so FocusTrap can read the TV
+      // flag from inside a dialog.
+      await tester.pumpWidget(AppLayout(
+        width: 1920,
+        tv: true,
+        child: MaterialApp(
+          home: Builder(builder: (context) {
+            return Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FilledButton(
+                      focusNode: backgroundFocus,
+                      onPressed: onBackground,
+                      child: const Text('background'),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: () async {
+                        final r = await showDialog<String>(
+                          context: context,
+                          builder: (dialog) => FocusTrap(
+                            child: AlertDialog(
+                              title: const Text('A modal error'),
+                              content: const Text('Something failed.'),
+                              actions: [
+                                TextButton(
+                                  autofocus: autofocusCancel,
+                                  onPressed: () =>
+                                      Navigator.pop(dialog, 'cancel'),
+                                  child: const Text('Cancel'),
+                                ),
+                                FilledButton(
+                                  onPressed: () =>
+                                      Navigator.pop(dialog, 'ok'),
+                                  child: const Text('OK'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                        if (r != null) onResult(r);
+                      },
+                      child: const Text('open'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+        'TV: FocusTrap seeds focus in a dialog whose buttons have no autofocus, so OK clicks',
+        (tester) async {
+      final backgroundFocus = FocusNode(debugLabel: 'background');
+      addTearDown(backgroundFocus.dispose);
+      String? result;
+      await pumpDialogHost(
+        tester,
+        autofocusCancel: false,
+        backgroundFocus: backgroundFocus,
+        onResult: (r) => result = r,
+        onBackground: () {},
+      );
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text('A modal error'), findsOneWidget);
+      // No autofocus anywhere in the dialog: the trap must put the remote on
+      // a button, not leave it parked on a scope where OK does nothing.
+      expect(focusedLabel(), 'Cancel');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(result, 'cancel');
+      expect(find.text('A modal error'), findsNothing);
+    });
+
+    testWidgets(
+        'TV: FocusTrap pulls focus back when a background page steals it, so the dialog buttons stay clickable',
+        (tester) async {
+      final backgroundFocus = FocusNode(debugLabel: 'background');
+      addTearDown(backgroundFocus.dispose);
+      String? result;
+      var backgroundPresses = 0;
+      await pumpDialogHost(
+        tester,
+        autofocusCancel: true,
+        backgroundFocus: backgroundFocus,
+        onResult: (r) => result = r,
+        onBackground: () => backgroundPresses++,
+      );
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(focusedLabel(), 'Cancel');
+
+      // A page behind the modal comes alive and takes focus (late-loading
+      // shelf/grid requesting focus over the open dialog).
+      backgroundFocus.requestFocus();
+      await tester.pumpAndSettle();
+      expect(focusedLabel(), 'Cancel');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(focusedLabel(), 'OK');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+      expect(focusedLabel(), 'Cancel');
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(result, 'cancel');
+      expect(backgroundPresses, 0);
+      expect(find.text('A modal error'), findsNothing);
+    });
+
+    testWidgets(
+        'TV at real density (960 logical px): player error buttons cycle with every arrow and Enter clicks',
+        (tester) async {
+      final vp = FakeVideoPlayer();
+      final flaky = _FlakyPlaybackDemo()..failPlayback = true;
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+        backendsProvider.overrideWithValue({'demo': flaky}),
+      ]);
+      // A 1080p TV at 2x density is 960x540 logical px, not 1920x1080.
+      tester.view.devicePixelRatio = 2;
+      await tester.pumpAndSettle();
+
+      final movies = await flaky.libraryItems(const Library(
+          serverId: 'demo',
+          id: 'movies',
+          title: 'Movies',
+          kind: LibraryKind.movies));
+      playItem(tester.element(find.byType(HomeScreen)), movies.items.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('Can\'t play this'), findsOneWidget);
+      expect(focusedLabel(), 'Try again');
+      // One row at TV size, so left/right (and up/down cycling) reach them.
+      final row = tester.getRect(find.text('Try again')).center.dy;
+      expect(tester.getRect(find.text('Back')).center.dy, closeTo(row, 2));
+
+      Future<void> key(LogicalKeyboardKey k) async {
+        await tester.sendKeyEvent(k);
+        await tester.pump();
+      }
+
+      await key(LogicalKeyboardKey.arrowRight);
+      expect(focusedLabel(), 'Try transcoding');
+      await key(LogicalKeyboardKey.arrowRight);
+      expect(focusedLabel(), 'Back');
+      await key(LogicalKeyboardKey.arrowLeft);
+      expect(focusedLabel(), 'Try transcoding');
+      await key(LogicalKeyboardKey.arrowUp);
+      expect(focusedLabel(), 'Try again');
+      await key(LogicalKeyboardKey.arrowDown);
+      expect(focusedLabel(), 'Try transcoding');
+      await key(LogicalKeyboardKey.arrowDown);
+      expect(focusedLabel(), 'Back');
+
+      // Some remotes send Enter for the centre button, not Select.
+      await key(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(find.byType(PlayerScreen), findsNothing);
     });

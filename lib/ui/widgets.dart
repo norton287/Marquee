@@ -953,64 +953,100 @@ class FocusTrap extends StatefulWidget {
 
 class _FocusTrapState extends State<FocusTrap> {
   late final FocusScopeNode _area = FocusScopeNode(debugLabel: 'focus trap');
-  BuildContext? _buildContext;
-  bool _seeded = false;
+  bool _seedScheduled = false;
+
+  /// The last control inside the trap that held focus, so a steal puts the
+  /// remote back where the user had it, not on the first row.
+  FocusNode? _lastInside;
 
   bool get _tv {
     final layout = context.getInheritedWidgetOfExactType<AppLayout>();
     return layout?.tv ?? false;
   }
 
+  /// While the modal's route is closing, focus legitimately returns to the
+  /// opener outside the trap: don't fight it.
+  bool get _routeCurrent => ModalRoute.of(context)?.isCurrent ?? true;
+
+  bool _inside(FocusNode node) {
+    for (FocusNode? n = node; n != null; n = n.parent) {
+      if (n == _area) return true;
+    }
+    return false;
+  }
+
+  bool _usable(FocusNode? node) =>
+      node != null &&
+      node.canRequestFocus &&
+      (node.context?.mounted ?? false) &&
+      _inside(node);
+
+  /// First focusable descendant of the trap (buttons, pressables, fields),
+  /// in focus-tree order. Read from the focus tree itself: walking widget
+  /// elements for a `FocusableActionDetectorElement` found nothing (that
+  /// element type does not exist, and `visitChildElements` only sees direct
+  /// children), so the trap seeded and recovered nothing (TV, 2026-12-08).
+  FocusNode? _firstFocusable() => _area.traversalDescendants.firstOrNull;
+
+  FocusNode? get _target =>
+      widget.firstFocus ??
+      (_usable(_lastInside) ? _lastInside : null) ??
+      _firstFocusable();
+
   /// Moves primary focus back into the trap when a background page (or the
   /// rail/mini player) steals it away.
   void _guard() {
-    if (!_tv || !mounted) return;
+    if (!_tv || !mounted || !_routeCurrent) return;
     final f = FocusManager.instance.primaryFocus;
     if (f == null) return;
-    for (FocusNode? n = f; n != null; n = n.parent) {
-      if (n == _area) return; // still inside the trap
-    }
-    final target = widget.firstFocus ?? _firstFocusable();
-    if (target != null) target.requestFocus();
-  }
-
-  /// First focusable descendant of the trap (buttons, pressables, fields).
-  FocusNode? _firstFocusable() {
-    final context = _buildContext;
-    if (context == null) return null;
-    FocusNode? result;
-    (context as Element).visitChildElements((element) {
-      if (result != null) return;
-      // FocusableActionDetectorElement isn't publicly exported, so match it
-      // by runtime type and read its focus node dynamically.
-      if (element.runtimeType.toString() == 'FocusableActionDetectorElement') {
-        final node = (element as dynamic).focusNode;
-        if (node is FocusNode && node.canRequestFocus) {
-          result = node;
-        }
+    if (_inside(f)) {
+      if (f == _area) {
+        // Parked on the trap's own scope: no control has focus, so the
+        // remote's OK presses nothing. Seed a control (deferred: a control's
+        // own autofocus may still be about to land).
+        _scheduleSeed();
+      } else {
+        _lastInside = f;
       }
-    });
-    return result;
+      return;
+    }
+    _scheduleSeed();
   }
 
   @override
   void initState() {
     super.initState();
     FocusManager.instance.addListener(_guard);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _seedFocus());
+    // Deferred two frames: controls' autofocus requests land first, so the
+    // seed never steals focus from the control the panel meant to focus
+    // (e.g. Now playing's Play button over its Slider).
+    _scheduleSeed(2);
   }
 
-  void _seedFocus() {
-    if (!_tv || !mounted || _seeded) return;
-    _seeded = true;
-    final f = FocusManager.instance.primaryFocus;
-    if (f != null) {
-      for (FocusNode? n = f; n != null; n = n.parent) {
-        if (n == _area) return; // already inside (e.g. autofocus fired)
+  void _scheduleSeed([int frames = 1]) {
+    if (!mounted || _seedScheduled) return;
+    _seedScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _seedScheduled = false;
+      if (!mounted) return;
+      if (frames > 1) {
+        _scheduleSeed(frames - 1);
+        return;
       }
+      _seedNow();
+    });
+  }
+
+  void _seedNow() {
+    if (!_tv || !mounted || !_routeCurrent) return;
+    final f = FocusManager.instance.primaryFocus;
+    if (f != null && f != _area && _inside(f)) {
+      _lastInside = f;
+      return; // already inside (e.g. autofocus fired)
     }
-    final target = widget.firstFocus ?? _firstFocusable();
-    if (target != null) target.requestFocus();
+    final target = _target;
+    if (target == null) return; // nothing focusable yet; autofocus may land
+    target.requestFocus();
   }
 
   @override
@@ -1021,10 +1057,8 @@ class _FocusTrapState extends State<FocusTrap> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    _buildContext = context;
-    return FocusScope(node: _area, child: widget.child);
-  }
+  Widget build(BuildContext context) =>
+      FocusScope(node: _area, child: widget.child);
 }
 
 /// Bottom sheet on phones, side panel on wide screens.

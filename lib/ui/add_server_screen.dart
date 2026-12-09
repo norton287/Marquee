@@ -218,7 +218,7 @@ class _PlexAccountDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
+    return FocusTrap(child: AlertDialog(
       title: const Text('Which Plex account?'),
       contentPadding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
       content: SizedBox(
@@ -249,7 +249,7 @@ class _PlexAccountDialog extends StatelessWidget {
           child: const Text('Cancel'),
         ),
       ],
-    );
+    ));
   }
 }
 
@@ -348,7 +348,7 @@ class _PlexProfileDialogState extends ConsumerState<_PlexProfileDialog> {
     final activeId = widget.server.userId;
     final activeName = widget.server.userName;
 
-    return AlertDialog(
+    return FocusTrap(child: AlertDialog(
       title: Text(pinTarget != null ? 'Enter PIN' : 'Who\'s watching?'),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 380, minWidth: 280),
@@ -470,7 +470,7 @@ class _PlexProfileDialogState extends ConsumerState<_PlexProfileDialog> {
           ),
         ],
       ],
-    );
+    ));
   }
 }
 

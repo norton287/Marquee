@@ -1062,7 +1062,7 @@ class _DeleteVersionPanelState extends ConsumerState<_DeleteVersionPanel> {
       context: context,
       builder: (context) {
         final error = Theme.of(context).colorScheme.error;
-        return AlertDialog(
+        return FocusTrap(child: AlertDialog(
           icon: Icon(Icons.layers_clear_outlined, color: error),
           title: Text('Delete the ${v.shortLabel} version of ${item.title}?'),
           content: const Text('This permanently deletes that version\'s file '
@@ -1082,7 +1082,7 @@ class _DeleteVersionPanelState extends ConsumerState<_DeleteVersionPanel> {
               child: const Text('Delete'),
             ),
           ],
-        );
+        ));
       },
     );
     if (ok != true || !mounted) return;
@@ -1592,7 +1592,7 @@ class _NewPlaylistDialogState extends State<_NewPlaylistDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => FocusTrap(child: AlertDialog(
         title: const Text('New playlist'),
         content: RemoteTextField(
           child: TextField(
@@ -1616,5 +1616,5 @@ class _NewPlaylistDialogState extends State<_NewPlaylistDialog> {
             child: const Text('Create'),
           ),
         ],
-      );
+      ));
 }
