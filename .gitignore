@@ -51,6 +51,9 @@ tool/server.log
 
 # Internal reference document (not published)
 BIBLE.md
+BIBLE-history.md
+CLAUDE.md
+bible.py
 
 # Local release build script (not published)
 build-release.sh
