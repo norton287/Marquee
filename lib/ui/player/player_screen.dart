@@ -78,14 +78,32 @@ abstract class VideoPlayer {
 }
 
 class MediaKitVideoPlayer implements VideoPlayer {
-  MediaKitVideoPlayer()
+  MediaKitVideoPlayer({bool androidSurface = false})
       : _player = Player(
           configuration: const PlayerConfiguration(
             title: ClientInfo.product,
             bufferSize: 64 * 1024 * 1024,
           ),
         ) {
-    _video = VideoController(_player);
+    // Android TV: render decoded frames straight through MediaCodec's surface
+    // (vo=mediacodec_embed) and prefer hardware decoding (hwdec=mediacodec),
+    // instead of media_kit's default GPU path that uploads every frame as a
+    // Flutter texture. On a 10-foot-box SoC that texture-upload + compositing
+    // couldn't keep up with 1080p video and dropped output frames (choppy,
+    // audio-video drift) — worst on AV1 music videos, which also decode in
+    // software (the bundled libmpv has no MediaCodec AV1 decoder). The surface
+    // path presents every frame regardless, and h264/hevc/vp9 now decode in
+    // hardware too. Phones/tablets keep the GPU path so their picture-in-
+    // picture (a Flutter texture) is unaffected; desktop keeps its default.
+    _video = VideoController(
+      _player,
+      configuration: androidSurface && _isAndroid
+          ? const VideoControllerConfiguration(
+              vo: 'mediacodec_embed',
+              hwdec: 'mediacodec',
+            )
+          : const VideoControllerConfiguration(),
+    );
   }
 
   final Player _player;
@@ -152,8 +170,12 @@ class MediaKitVideoPlayer implements VideoPlayer {
 }
 
 /// Makes the video player [PlayerScreen] plays through (tests swap in a fake).
-final videoPlayerFactoryProvider =
-    Provider<VideoPlayer Function()>((_) => MediaKitVideoPlayer.new);
+/// On Android TV the player renders through MediaCodec's surface rather than a
+/// Flutter texture (see [MediaKitVideoPlayer]).
+final videoPlayerFactoryProvider = Provider<VideoPlayer Function()>((ref) {
+  final tv = ref.watch(deviceIsTvProvider);
+  return () => MediaKitVideoPlayer(androidSurface: tv);
+});
 
 /// Full-screen video playback: direct play first, transcode on request or as
 /// a fallback, with resume, tracks, chapters, intro skipping, up-next and
