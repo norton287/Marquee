@@ -8875,7 +8875,9 @@ void main() {
       vp.emitError('Failed to open https://192-168-1-5.abc.plex.direct:32400'
           '/video/:/transcode/universal/start.m3u8?path=%2Flibrary%2Fmetadata%2F18574'
           '&X-Plex-Token=SUPER_SECRET_TOKEN.');
-      await tester.pump(const Duration(seconds: 7));
+      // A transcode gets a longer start window before it's called failed; wait
+      // past it so the error dialog shows and we can check what it reveals.
+      await tester.pump(const Duration(seconds: 46));
 
       expect(find.text('Can\'t play this'), findsOneWidget);
       expect(find.textContaining('SUPER_SECRET_TOKEN'), findsNothing);
@@ -9648,6 +9650,56 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await tester.pumpAndSettle();
       expect(find.byType(PlayerScreen), findsNothing);
+    });
+
+    testWidgets(
+        'player: a slow transcode is not declared failed too early, and a '
+        'premature error dialog clears itself once playback starts',
+        (tester) async {
+      final vp = FakeVideoPlayer();
+      await _pump(tester, const Size(1280, 720), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+      ]);
+      final container =
+          ProviderScope.containerOf(tester.element(find.byType(MarqueeApp)));
+      // A low cap forces a transcode (demo movies are 9500 kbps).
+      container
+          .read(settingsProvider.notifier)
+          .change((s) => s.copyWith(maxBitrateKbps: 1500));
+
+      final demo = DemoBackend(demoServer);
+      final movies = await demo.libraryItems(const Library(
+          serverId: 'demo',
+          id: 'movies',
+          title: 'Movies',
+          kind: LibraryKind.movies));
+      playItem(tester.element(find.byType(HomeScreen)), movies.items.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // The transcode hasn't produced a duration yet, and mpv reports a stall.
+      vp.emitError('Failed to open u:${movies.items.first.id}');
+
+      // Past the old 6 s window: a transcode gets far longer to start, so the
+      // dialog must NOT appear yet (it's still loading, not failed).
+      await tester.pump(const Duration(seconds: 7));
+      expect(find.text('Can\'t play this'), findsNothing);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+
+      // If the transcode takes even longer than the window, the dialog does
+      // eventually show...
+      await tester.pump(const Duration(seconds: 45));
+      expect(find.text('Can\'t play this'), findsOneWidget);
+
+      // ...but the moment real playback starts behind it, it clears itself —
+      // no button press needed.
+      vp.emitStarted(const Duration(minutes: 4));
+      await tester.pump();
+      expect(find.text('Can\'t play this'), findsNothing);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+      // Focus must not be stranded on the removed error buttons (TV).
+      expect(FocusManager.instance.primaryFocus?.debugLabel,
+          isNot(contains('error:')));
     });
 
     // The label of the focused control, or null when primary focus is parked

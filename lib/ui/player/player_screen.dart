@@ -317,7 +317,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }),
       _player.buffer.listen((b) => _buffer.value = b),
       _player.duration.listen((d) {
-        if (mounted && d > Duration.zero) setState(() => _duration = d);
+        if (!mounted || d <= Duration.zero) return;
+        // Real playback has started. Stand down the fail timer, and clear any
+        // error dialog raised prematurely (a slow transcode mpv reported a
+        // stall for before its first frame): the video is now playing behind
+        // it, so the dialog is stale.
+        _failTimer?.cancel();
+        final hadError = _error != null;
+        setState(() {
+          _duration = d;
+          _error = null;
+        });
+        if (hadError) {
+          // The error buttons held the remote (TV); hand focus back to the
+          // player once they're gone so it isn't stranded on a dead node.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _rootFocus.requestFocus();
+          });
+        }
       }),
       _player.playing.listen((v) {
         if (!mounted || v == _playing) return;
@@ -540,7 +557,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (_duration > Duration.zero) return;
     final gen = _generation;
     _failTimer?.cancel();
-    _failTimer = Timer(const Duration(seconds: 6), () {
+    // A transcode can take far longer than a direct play to produce its first
+    // frame — a weak server spinning one up may stall for the better part of a
+    // minute — so don't declare it failed on the 6 s direct-play budget. The
+    // buffering spinner keeps showing meanwhile, and if the stream does start
+    // after the window, the duration listener clears any dialog that slipped
+    // through (so a truly dead transcode still errors eventually, without a
+    // slow one ever flashing a false "can't play").
+    final transcoding =
+        _forceTranscode || _source?.method == PlayMethod.transcode;
+    _failTimer = Timer(
+        transcoding ? const Duration(seconds: 45) : const Duration(seconds: 6),
+        () {
       if (mounted && gen == _generation && _duration == Duration.zero) {
         _onPlaybackFailed(message);
       }
