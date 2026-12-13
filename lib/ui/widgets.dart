@@ -1354,14 +1354,23 @@ class RemoteTextField extends StatelessWidget {
           LogicalKeyboardKey.arrowRight when tv => TraversalDirection.right,
           _ => null,
         };
-        // Only while the text itself has focus (not the suffix button).
+        // Only while the text itself has focus (not the suffix button). Detect
+        // it by the EditableText widget ancestor, never the focus node's
+        // debugLabel: Flutter sets that label to null in release builds
+        // (`kReleaseMode`), so the old check was always false on a release APK —
+        // the directional hop never fired and every field trapped the D-pad
+        // (field→field and field→button navigation dead on the TVs). The suffix
+        // "type on phone" button is a sibling of the editable, not a descendant,
+        // so it still reads as not-in-text.
         final primary = FocusManager.instance.primaryFocus;
-        final inText = primary?.context?.widget is Focus &&
-            (primary!.context!.widget as Focus).debugLabel == 'EditableText';
+        final inText =
+            primary?.context?.findAncestorWidgetOfExactType<EditableText>() !=
+                null;
         if (dir == null || !inText || !_atEdge(dir)) {
           return KeyEventResult.ignored;
         }
-        return primary.focusInDirection(dir)
+        // inText true ⇒ primary is non-null (the chain above reached a widget).
+        return primary!.focusInDirection(dir)
             ? KeyEventResult.handled
             : KeyEventResult.ignored;
       },

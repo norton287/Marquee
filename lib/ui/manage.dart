@@ -636,7 +636,10 @@ class _EditPanelState extends ConsumerState<_EditPanel> {
                       enabled: !_saving,
                       keyboardType: TextInputType.number,
                       textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(labelText: 'Year'),
+                      decoration: InputDecoration(
+                          labelText: 'Year',
+                          suffixIcon:
+                              phoneTypeButton(context, _year, label: 'Year')),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -799,11 +802,14 @@ class _MatchPanelState extends ConsumerState<_MatchPanel> {
                 ),
                 const SizedBox(width: 10),
                 SizedBox(
-                  width: 84,
+                  width: 150,
                   child: RemoteTextField(
                     child: TextField(
                       controller: _year,
-                      decoration: const InputDecoration(labelText: 'Year'),
+                      decoration: InputDecoration(
+                          labelText: 'Year',
+                          suffixIcon:
+                              phoneTypeButton(context, _year, label: 'Year')),
                       keyboardType: TextInputType.number,
                       textInputAction: TextInputAction.search,
                       onSubmitted: (_) => _search(),

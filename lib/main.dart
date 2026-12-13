@@ -6,6 +6,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/window_manager.dart';
@@ -21,6 +22,14 @@ import 'core/pro.dart';
 import 'core/providers.dart';
 import 'core/storage.dart';
 import 'ui/music.dart';
+
+/// A [TextInputControl] that suppresses the platform IME entirely: focusing a
+/// text field never raises the system on-screen keyboard. Installed only on TV
+/// (see [main]). The field's caret, selection and remote navigation are all
+/// framework-side and keep working; the 📱 "type on phone" flow sets the value
+/// directly, so no on-screen keyboard is needed. Every method is a no-op (the
+/// mixin's defaults), which detaches the platform IME that was wedging on TV.
+class _NoOnScreenKeyboard with TextInputControl {}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -61,6 +70,12 @@ Future<void> main() async {
         break;
     }
   }
+
+  // TV: never raise the system on-screen keyboard. Its leanback IME on some
+  // boxes wedged into a stuck d-pad (runaway "right" system-wide until reboot)
+  // when a field closed. Text is entered with the 📱 "type on phone" flow,
+  // which sets the field value directly (see [_NoOnScreenKeyboard]).
+  if (isTv) TextInput.setInputControl(_NoOnScreenKeyboard());
 
   // Phones and tablets get the music session: lock screen, headset buttons
   // and Android Auto. A TV keeps music in the app only.

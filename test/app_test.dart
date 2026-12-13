@@ -6885,6 +6885,63 @@ void main() {
     expect(inField(title), isFalse);
   });
 
+  testWidgets(
+      'Edit panel: remote ↓/↑ move through sort title, year, genres and reach '
+      'the buttons (TV)', (tester) async {
+    await openDemoMovie(tester, 'Blue Hour', tv: true);
+    await tester.tap(find.byTooltip('Manage'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit details…'));
+    await tester.pumpAndSettle();
+
+    // A movie is "full": 0 Title, 1 Summary, 2 Sort title, 3 Year, 4 Genres.
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(5));
+
+    int? fieldFocused() {
+      final tf = FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<TextField>();
+      if (tf == null) return null;
+      for (var i = 0; i < 5; i++) {
+        if (tester.widget<TextField>(fields.at(i)) == tf) return i;
+      }
+      return null;
+    }
+
+    bool onButton(String label) {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      return ctx != null &&
+          find
+              .descendant(
+                  of: find.byWidget(ctx.widget), matching: find.text(label))
+              .evaluate()
+              .isNotEmpty;
+    }
+
+    // Start on Sort title (a single-line field, like Year and Genres).
+    await tester.tap(fields.at(2));
+    await tester.pumpAndSettle();
+    expect(fieldFocused(), 2);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(fieldFocused(), 3, reason: 'Sort title ↓ → Year');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(fieldFocused(), 4, reason: 'Year ↓ → Genres');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(fieldFocused(), isNull, reason: 'Genres ↓ leaves the fields');
+    expect(onButton('Save') || onButton('Cancel'), isTrue,
+        reason: 'Genres ↓ → a button');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(fieldFocused(), 4, reason: 'buttons ↑ → Genres');
+  });
+
   test('Upload poster: Plex sends raw bytes or a link', () async {
     final reqs = <RequestOptions>[];
     final dio = Dio(BaseOptions(baseUrl: 'http://h'))
