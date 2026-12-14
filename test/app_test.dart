@@ -6942,6 +6942,40 @@ void main() {
     expect(fieldFocused(), 4, reason: 'buttons ↑ → Genres');
   });
 
+  testWidgets(
+      'Edit details: one phone form fills every field, and an empty value '
+      'clears it (TV)', (tester) async {
+    await openDemoMovie(tester, 'Blue Hour', tv: true);
+    await tester.tap(find.byTooltip('Manage'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit details…'));
+    await tester.pumpAndSettle();
+
+    final saved = startPhoneInput;
+    addTearDown(() => startPhoneInput = saved);
+    // 5 fields keyed '0'..'4'; genres ('4') cleared.
+    startPhoneInput = ({required fields}) async => FakePhoneInput(
+        'http://x/Y',
+        Future.value(const {
+          '0': 'New Title',
+          '1': 'New summary',
+          '2': 'Sort X',
+          '3': '1999',
+          '4': '',
+        }),
+        () {});
+
+    await tester.tap(find.text('Type on your phone'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextField, 'New Title'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Sort X'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '1999'), findsOneWidget);
+    // Genres (the 5th field) is cleared by the empty value.
+    final genres = tester.widget<TextField>(find.byType(TextField).at(4));
+    expect(genres.controller!.text, isEmpty);
+  });
+
   test('Upload poster: Plex sends raw bytes or a link', () async {
     final reqs = <RequestOptions>[];
     final dio = Dio(BaseOptions(baseUrl: 'http://h'))

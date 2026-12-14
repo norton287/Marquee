@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import '../core/backend.dart';
 import '../core/models.dart';
+import '../core/phone_input.dart' show PhoneFieldType;
 import '../core/providers.dart';
 import 'phone_input.dart';
 import 'theme.dart';
@@ -572,6 +573,16 @@ class _EditPanelState extends ConsumerState<_EditPanel> {
 
   @override
   Widget build(BuildContext context) {
+    // One phone-typing button fills the whole form in a single scan (TV).
+    final phoneFields = [
+      PhoneFormField(_title, label: 'Title'),
+      PhoneFormField(_summary, label: 'Summary', type: PhoneFieldType.multiline),
+      if (_full) ...[
+        PhoneFormField(_sortTitle, label: 'Sort title'),
+        PhoneFormField(_year, label: 'Year'),
+        PhoneFormField(_genres, label: 'Genres'),
+      ],
+    ];
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(8, 0, 8, 20),
       child: Column(
@@ -585,6 +596,12 @@ class _EditPanelState extends ConsumerState<_EditPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (phoneFormButton(context,
+                        label: 'Edit details', fields: phoneFields)
+                    case final b?) ...[
+                  b,
+                  const SizedBox(height: 14),
+                ],
                 RemoteTextField(
                   child: TextField(
                     controller: _title,
@@ -592,10 +609,7 @@ class _EditPanelState extends ConsumerState<_EditPanel> {
                     enabled: !_saving,
                     textCapitalization: TextCapitalization.words,
                     textInputAction: TextInputAction.next,
-                    decoration: InputDecoration(
-                        labelText: 'Title',
-                        suffixIcon:
-                            phoneTypeButton(context, _title, label: 'Title')),
+                    decoration: const InputDecoration(labelText: 'Title'),
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -608,11 +622,8 @@ class _EditPanelState extends ConsumerState<_EditPanel> {
                     maxLines: 10,
                     textCapitalization: TextCapitalization.sentences,
                     keyboardType: TextInputType.multiline,
-                    decoration: InputDecoration(
-                        labelText: 'Summary',
-                        alignLabelWithHint: true,
-                        suffixIcon: phoneTypeButton(context, _summary,
-                            label: 'Summary', multiline: true)),
+                    decoration: const InputDecoration(
+                        labelText: 'Summary', alignLabelWithHint: true),
                   ),
                 ),
                 if (_full) ...[
@@ -622,11 +633,9 @@ class _EditPanelState extends ConsumerState<_EditPanel> {
                       controller: _sortTitle,
                       enabled: !_saving,
                       textInputAction: TextInputAction.next,
-                      decoration: InputDecoration(
+                      decoration: const InputDecoration(
                           labelText: 'Sort title',
-                          helperText: 'Leave empty to sort by the title.',
-                          suffixIcon: phoneTypeButton(context, _sortTitle,
-                              label: 'Sort title')),
+                          helperText: 'Leave empty to sort by the title.'),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -636,10 +645,7 @@ class _EditPanelState extends ConsumerState<_EditPanel> {
                       enabled: !_saving,
                       keyboardType: TextInputType.number,
                       textInputAction: TextInputAction.next,
-                      decoration: InputDecoration(
-                          labelText: 'Year',
-                          suffixIcon:
-                              phoneTypeButton(context, _year, label: 'Year')),
+                      decoration: const InputDecoration(labelText: 'Year'),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -648,11 +654,9 @@ class _EditPanelState extends ConsumerState<_EditPanel> {
                       controller: _genres,
                       enabled: !_saving,
                       textCapitalization: TextCapitalization.words,
-                      decoration: InputDecoration(
+                      decoration: const InputDecoration(
                           labelText: 'Genres',
-                          helperText: 'Separate with commas.',
-                          suffixIcon: phoneTypeButton(context, _genres,
-                              label: 'Genres')),
+                          helperText: 'Separate with commas.'),
                     ),
                   ),
                 ],
