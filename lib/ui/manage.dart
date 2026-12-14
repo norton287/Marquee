@@ -795,10 +795,7 @@ class _MatchPanelState extends ConsumerState<_MatchPanel> {
                   child: RemoteTextField(
                     child: TextField(
                       controller: _title,
-                      decoration: InputDecoration(
-                        labelText: 'Title',
-                        suffixIcon:
-                            phoneTypeButton(context, _title, label: 'Title')),
+                      decoration: const InputDecoration(labelText: 'Title'),
                       textInputAction: TextInputAction.search,
                       onSubmitted: (_) => _search(),
                     ),
@@ -806,14 +803,11 @@ class _MatchPanelState extends ConsumerState<_MatchPanel> {
                 ),
                 const SizedBox(width: 10),
                 SizedBox(
-                  width: 150,
+                  width: 84,
                   child: RemoteTextField(
                     child: TextField(
                       controller: _year,
-                      decoration: InputDecoration(
-                          labelText: 'Year',
-                          suffixIcon:
-                              phoneTypeButton(context, _year, label: 'Year')),
+                      decoration: const InputDecoration(labelText: 'Year'),
                       keyboardType: TextInputType.number,
                       textInputAction: TextInputAction.search,
                       onSubmitted: (_) => _search(),
@@ -823,6 +817,18 @@ class _MatchPanelState extends ConsumerState<_MatchPanel> {
               ],
             ),
           ),
+          if (phoneFormButton(context,
+                  label: 'Fix match',
+                  fields: [
+                    PhoneFormField(_title, label: 'Title'),
+                    PhoneFormField(_year, label: 'Year'),
+                  ],
+                  onDone: _search)
+              case final b?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Align(alignment: Alignment.centerLeft, child: b),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: Align(

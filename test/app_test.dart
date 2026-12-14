@@ -6501,8 +6501,8 @@ void main() {
   });
 
   Future<void> openDemoMovie(WidgetTester tester, String title,
-      {bool tv = false}) async {
-    await _pump(tester, const Size(1440, 900), tv: tv);
+      {bool tv = false, List<Override> overrides = const []}) async {
+    await _pump(tester, const Size(1440, 900), tv: tv, overrides: overrides);
     await tester.tap(find.text('Libraries').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Movies').last);
@@ -6974,6 +6974,31 @@ void main() {
     // Genres (the 5th field) is cleared by the empty value.
     final genres = tester.widget<TextField>(find.byType(TextField).at(4));
     expect(genres.controller!.text, isEmpty);
+  });
+
+  testWidgets('Fix match: phone form fills title and year, then searches (TV)',
+      (tester) async {
+    final rec = _RecordingMatchDemo();
+    await openDemoMovie(tester, 'Blue Hour', tv: true, overrides: [
+      backendsProvider.overrideWithValue({'demo': rec}),
+    ]);
+    await tester.tap(find.byTooltip('Manage'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fix match…'));
+    await tester.pumpAndSettle();
+
+    final saved = startPhoneInput;
+    addTearDown(() => startPhoneInput = saved);
+    startPhoneInput = ({required fields}) async => FakePhoneInput(
+        'http://x/Y', Future.value(const {'0': 'Heat', '1': '1995'}), () {});
+
+    await tester.tap(find.text('Type on your phone'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextField, 'Heat'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '1995'), findsOneWidget);
+    // The auto-search ran against the newly-written values, not stale ones.
+    expect(rec.lastSearch, ('Heat', 1995));
   });
 
   test('Upload poster: Plex sends raw bytes or a link', () async {
@@ -10609,6 +10634,18 @@ class _VanishingSubTranscodeDemo extends DemoBackend {
       subtitleStreams: subs,
       burnsSubtitles: true,
     );
+  }
+}
+
+class _RecordingMatchDemo extends DemoBackend {
+  _RecordingMatchDemo() : super(demoServer);
+  (String, int?)? lastSearch;
+
+  @override
+  Future<List<MatchCandidate>> searchMatches(MediaItem item,
+      {required String title, int? year}) async {
+    lastSearch = (title, year);
+    return super.searchMatches(item, title: title, year: year);
   }
 }
 
