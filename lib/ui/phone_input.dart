@@ -9,37 +9,27 @@ import '../core/providers.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-/// Starts a phone-typing session; swapped in widget tests, which can't open
-/// a socket on the fake clock.
-Future<PhoneInput> Function({
-  required String label,
-  bool obscure,
-  bool multiline,
-  String initial,
-})
-startPhoneInput =
-    ({required label, obscure = false, multiline = false, initial = ''}) =>
-        PhoneInputSession.start(
-          label: label,
-          obscure: obscure,
-          multiline: multiline,
-          initial: initial,
-        );
+/// Starts a phone-typing session for a set of fields; swapped in widget
+/// tests, which can't open a socket on the fake clock.
+Future<PhoneInput> Function({required List<PhoneFieldSpec> fields})
+    startPhoneInput =
+    ({required fields}) => PhoneInputSession.start(fields: fields);
 
 /// A stand-in session for tests.
 class FakePhoneInput implements PhoneInput {
-  FakePhoneInput(this.url, this.value, this._onClose);
+  FakePhoneInput(this.url, this.values, this._onClose);
   @override
   final String url;
   @override
-  final Future<String> value;
+  final Future<Map<String, String>> values;
   final void Function() _onClose;
   @override
   Future<void> close() async => _onClose();
 }
 
-/// On a TV, a 📱 button for a text field's `suffixIcon`: type it on a phone
-/// instead of with the remote. Null elsewhere (phones have keyboards).
+/// On a TV, a 📱 button for one text field's `suffixIcon`: type it on a phone
+/// instead of with the remote. Null elsewhere (phones have keyboards). An
+/// empty answer leaves the field unchanged.
 Widget? phoneTypeButton(
   BuildContext context,
   TextEditingController controller, {
@@ -54,15 +44,16 @@ Widget? phoneTypeButton(
     tooltip: 'Type on your phone',
     icon: const Icon(Icons.phone_android_rounded),
     onPressed: () async {
-      final text = await showDialog<String>(
-        context: context,
-        builder: (_) => _PhoneInputDialog(
-          label: label,
-          obscure: obscure,
-          multiline: multiline,
-          initial: controller.text,
-        ),
-      );
+      final type = multiline
+          ? PhoneFieldType.multiline
+          : obscure
+              ? PhoneFieldType.password
+              : PhoneFieldType.text;
+      final result = await _showPhoneForm(context, title: label, fields: [
+        PhoneFieldSpec(
+            key: 'v', label: label, type: type, initial: controller.text),
+      ]);
+      final text = result?['v'];
       // An empty answer (Send on a blank page) changes nothing.
       if (text == null || text.isEmpty) return;
       controller.value = TextEditingValue(
@@ -74,23 +65,75 @@ Widget? phoneTypeButton(
   );
 }
 
-class _PhoneInputDialog extends StatefulWidget {
-  const _PhoneInputDialog({
-    required this.label,
-    required this.obscure,
-    required this.multiline,
-    required this.initial,
-  });
+/// One field of a [phoneFormButton]: the controller its value is read from
+/// and written back to, plus how it shows on the phone.
+class PhoneFormField {
+  PhoneFormField(this.controller,
+      {required this.label, this.type = PhoneFieldType.text});
+  final TextEditingController controller;
   final String label;
-  final bool obscure;
-  final bool multiline;
-  final String initial;
-
-  @override
-  State<_PhoneInputDialog> createState() => _PhoneInputDialogState();
+  final PhoneFieldType type;
 }
 
-class _PhoneInputDialogState extends State<_PhoneInputDialog> {
+/// On a TV, a button that types a whole form on the phone in one scan: one
+/// page lists every field, pre-filled; one Send writes them all back —
+/// empty values included, so a field can be cleared — then calls [onDone].
+/// Null elsewhere (phones have keyboards).
+Widget? phoneFormButton(
+  BuildContext context, {
+  required String label,
+  required List<PhoneFormField> fields,
+  VoidCallback? onDone,
+}) {
+  final tv = ProviderScope.containerOf(context, listen: false).read(tvProvider);
+  if (!tv) return null;
+  return OutlinedButton.icon(
+    icon: const Icon(Icons.phone_android_rounded),
+    label: const Text('Type on your phone'),
+    onPressed: () async {
+      final specs = [
+        for (var i = 0; i < fields.length; i++)
+          PhoneFieldSpec(
+              key: '$i',
+              label: fields[i].label,
+              type: fields[i].type,
+              initial: fields[i].controller.text),
+      ];
+      final result = await _showPhoneForm(context, title: label, fields: specs);
+      if (result == null) return;
+      for (var i = 0; i < fields.length; i++) {
+        final text = result['$i'];
+        if (text == null) continue; // not in the answer: leave it
+        fields[i].controller.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+      }
+      onDone?.call();
+    },
+  );
+}
+
+Future<Map<String, String>?> _showPhoneForm(
+  BuildContext context, {
+  required String title,
+  required List<PhoneFieldSpec> fields,
+}) =>
+    showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => _PhoneFormDialog(title: title, fields: fields),
+    );
+
+class _PhoneFormDialog extends StatefulWidget {
+  const _PhoneFormDialog({required this.title, required this.fields});
+  final String title;
+  final List<PhoneFieldSpec> fields;
+
+  @override
+  State<_PhoneFormDialog> createState() => _PhoneFormDialogState();
+}
+
+class _PhoneFormDialogState extends State<_PhoneFormDialog> {
   PhoneInput? _session;
   Object? _error;
 
@@ -102,19 +145,14 @@ class _PhoneInputDialogState extends State<_PhoneInputDialog> {
 
   Future<void> _start() async {
     try {
-      final s = await startPhoneInput(
-        label: widget.label,
-        obscure: widget.obscure,
-        multiline: widget.multiline,
-        initial: widget.initial,
-      );
+      final s = await startPhoneInput(fields: widget.fields);
       if (!mounted) {
         unawaited(s.close());
         return;
       }
       setState(() => _session = s);
-      final text = await s.value;
-      if (mounted) Navigator.pop(context, text);
+      final values = await s.values;
+      if (mounted) Navigator.pop(context, values);
     } catch (e) {
       if (mounted) setState(() => _error = e);
     }
@@ -132,7 +170,7 @@ class _PhoneInputDialogState extends State<_PhoneInputDialog> {
     final session = _session;
     return FocusTrap(child: AlertDialog(
       icon: const Icon(Icons.phone_android_rounded),
-      title: Text('Type "${widget.label}" on your phone'),
+      title: Text('Type "${widget.title}" on your phone'),
       content: SizedBox(
         width: 460,
         child: _error != null

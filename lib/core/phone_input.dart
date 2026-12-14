@@ -7,11 +7,30 @@ import 'package:flutter/foundation.dart';
 
 import 'network.dart';
 
-/// Typing on a phone for a field on the TV: the phone opens [url] in its
-/// browser, types, and sends; [value] completes with the text.
+/// One field the phone types. [key] names it in the returned map and the
+/// posted form; [type] picks the input kind; [initial] pre-fills it (never
+/// for a password).
+enum PhoneFieldType { text, password, multiline }
+
+class PhoneFieldSpec {
+  const PhoneFieldSpec({
+    required this.key,
+    required this.label,
+    this.type = PhoneFieldType.text,
+    this.initial = '',
+  });
+  final String key;
+  final String label;
+  final PhoneFieldType type;
+  final String initial;
+}
+
+/// Typing on a phone for one or more fields on the TV: the phone opens [url]
+/// in its browser, types, and sends; [values] completes with a map keyed by
+/// each field's [PhoneFieldSpec.key].
 abstract class PhoneInput {
   String get url;
-  Future<String> get value;
+  Future<Map<String, String>> get values;
   Future<void> close();
 }
 
@@ -21,26 +40,15 @@ abstract class PhoneInput {
 /// carries a random 6-character code (any case); one answer ends it, as do
 /// 20 wrong requests or [close]. Answers are capped at 64 KB.
 class PhoneInputSession implements PhoneInput {
-  PhoneInputSession._(
-    this._server,
-    this.url,
-    this._code,
-    this._label,
-    this._obscure,
-    this._multiline,
-    this._initial,
-  ) {
+  PhoneInputSession._(this._server, this.url, this._code, this._fields) {
     _server.listen(_handle, onError: (_) {});
   }
 
-  /// Starts listening. [initial] pre-fills the phone's field (never for
-  /// [obscure] ones). [host] is the address put in [url]; by default the
-  /// TV's home-network IPv4 address (tests pass loopback).
+  /// Starts listening. Each field's [PhoneFieldSpec.initial] pre-fills it on
+  /// the phone (never a password). [host] is the address put in [url]; by
+  /// default the TV's home-network IPv4 address (tests pass loopback).
   static Future<PhoneInputSession> start({
-    required String label,
-    bool obscure = false,
-    bool multiline = false,
-    String initial = '',
+    required List<PhoneFieldSpec> fields,
     InternetAddress? host,
   }) async {
     final ip = host ?? await _homeAddress();
@@ -55,11 +63,7 @@ class PhoneInputSession implements PhoneInput {
       server,
       'http://${ip.address}:${server.port}/$code',
       code,
-      label,
-      obscure,
-      multiline,
-      // A password never goes back out to the phone.
-      obscure ? '' : initial,
+      fields,
     );
   }
 
@@ -67,15 +71,12 @@ class PhoneInputSession implements PhoneInput {
   @override
   final String url;
   final String _code;
-  final String _label;
-  final bool _obscure;
-  final bool _multiline;
-  final String _initial;
-  final _value = Completer<String>();
+  final List<PhoneFieldSpec> _fields;
+  final _value = Completer<Map<String, String>>();
   var _misses = 0;
 
   @override
-  Future<String> get value => _value.future;
+  Future<Map<String, String>> get values => _value.future;
 
   // No 0/O/1/I: easy to read off a TV and type on a phone.
   static const _alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -169,14 +170,17 @@ class PhoneInputSession implements PhoneInput {
           utf8.decode(bytes, allowMalformed: true),
         );
         // Browsers send <textarea> line breaks as CRLF.
-        final text = (form['v'] ?? '').replaceAll('\r\n', '\n');
+        final values = {
+          for (final f in _fields)
+            f.key: (form[f.key] ?? '').replaceAll('\r\n', '\n'),
+        };
         res.headers.contentType = ContentType.html;
         res.write(_page(sent: true));
         await res.close();
-        // Stop listening first: once the TV has the text, nothing else can
+        // Stop listening first: once the TV has the values, nothing else can
         // reach it.
         await _server.close(force: true);
-        if (!_value.isCompleted) _value.complete(text);
+        if (!_value.isCompleted) _value.complete(values);
         return;
       }
       res.headers.contentType = ContentType.html;
@@ -191,16 +195,27 @@ class PhoneInputSession implements PhoneInput {
 
   String _page({required bool sent}) {
     const escape = HtmlEscape();
-    final label = escape.convert(_label);
-    final initial = escape.convert(_initial);
-    final field = _multiline
-        ? '<textarea name="v" rows="8" autofocus>$initial</textarea>'
-        : '<input name="v" type="${_obscure ? 'password' : 'text'}" '
-              'value="$initial" autocomplete="off" autocapitalize="off" '
-              'autofocus>';
+    String fieldHtml(PhoneFieldSpec f, {required bool first}) {
+      final label = escape.convert(f.label);
+      // A password never goes back out to the phone.
+      final initial =
+          escape.convert(f.type == PhoneFieldType.password ? '' : f.initial);
+      final auto = first ? ' autofocus' : '';
+      final input = f.type == PhoneFieldType.multiline
+          ? '<textarea name="${f.key}" rows="8"$auto>$initial</textarea>'
+          : '<input name="${f.key}" '
+              'type="${f.type == PhoneFieldType.password ? 'password' : 'text'}" '
+              'value="$initial" autocomplete="off" autocapitalize="off"$auto>';
+      return '<label>$label</label>$input';
+    }
+
+    final fields = [
+      for (var i = 0; i < _fields.length; i++)
+        fieldHtml(_fields[i], first: i == 0),
+    ].join();
     final body = sent
         ? '<p class="ok">Sent to the TV. You can close this page.</p>'
-        : '<form method="post"><label>$label</label>$field'
+        : '<form method="post">$fields'
               '<button type="submit">Send to TV</button></form>';
     return '''<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -219,7 +234,7 @@ background:#FF6A3D;color:#fff}.ok{font-size:18px}
     if (!_value.isCompleted) {
       _value.completeError(StateError('Closed.'));
       // Nobody may be listening for the error once the dialog is gone.
-      unawaited(_value.future.catchError((_) => ''));
+      unawaited(_value.future.catchError((_) => <String, String>{}));
     }
     await _server.close(force: true);
   }

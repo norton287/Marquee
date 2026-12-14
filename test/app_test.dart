@@ -7694,7 +7694,11 @@ void main() {
 
   test('phone input session takes one answer, then stops', () async {
     final session = await PhoneInputSession.start(
-        label: 'Password', obscure: true, host: InternetAddress.loopbackIPv4);
+        host: InternetAddress.loopbackIPv4,
+        fields: const [
+          PhoneFieldSpec(
+              key: 'v', label: 'Password', type: PhoneFieldType.password)
+        ]);
     expect(session.url, matches(RegExp(r'^http://127\.0\.0\.1:\d+/[A-Z2-9]{6}$')));
     // flutter_test stubs HttpClient (every request → 400); use a real one.
     final client =
@@ -7718,7 +7722,7 @@ void main() {
     final res = await post.close();
     expect(res.statusCode, 200);
     await res.drain<void>();
-    expect(await session.value, 'p@ss wörd');
+    expect(await session.values, {'v': 'p@ss wörd'});
     // One answer only: the TV stops listening.
     // (a refused or dropped connection, depending on timing).
     await expectLater(get(session.url), throwsA(isA<IOException>()));
@@ -7744,8 +7748,14 @@ void main() {
     }
 
     final s = await PhoneInputSession.start(
-        label: 'Summary', multiline: true, initial: 'Old <b>text</b>',
-        host: InternetAddress.loopbackIPv4);
+        host: InternetAddress.loopbackIPv4,
+        fields: const [
+          PhoneFieldSpec(
+              key: 'v',
+              label: 'Summary',
+              type: PhoneFieldType.multiline,
+              initial: 'Old <b>text</b>')
+        ]);
     // Phones type lowercase in the address bar.
     final (code, page) = await get(s.url.toLowerCase());
     expect(code, 200);
@@ -7755,14 +7765,73 @@ void main() {
     // Too big: refused, session still waiting.
     expect(await post(s.url, 'v=${'x' * (70 * 1024)}'), 413);
     expect(await post(s.url, 'v=${Uri.encodeQueryComponent('one\r\ntwo')}'), 200);
-    expect(await s.value, 'one\ntwo'); // browsers send textarea breaks as CRLF
+    expect(await s.values, {'v': 'one\ntwo'}); // browsers send textarea breaks as CRLF
 
     // Passwords never go back to the phone.
     final p = await PhoneInputSession.start(
-        label: 'Password', obscure: true, initial: 'secret',
-        host: InternetAddress.loopbackIPv4);
+        host: InternetAddress.loopbackIPv4,
+        fields: const [
+          PhoneFieldSpec(
+              key: 'v',
+              label: 'Password',
+              type: PhoneFieldType.password,
+              initial: 'secret')
+        ]);
     expect((await get(p.url)).$2, isNot(contains('secret')));
     await p.close();
+  });
+
+  test('phone input: one page, several fields, one send', () async {
+    final client =
+        HttpOverrides.runWithHttpOverrides(HttpClient.new, _RealHttp());
+    addTearDown(() => client.close(force: true));
+    Future<(int, String)> get(String url) async {
+      final r = await (await client.getUrl(Uri.parse(url))).close();
+      return (r.statusCode, await r.transform(utf8.decoder).join());
+    }
+
+    Future<int> post(String url, String body) async {
+      final req = await client.postUrl(Uri.parse(url));
+      req.headers.contentType = ContentType(
+          'application', 'x-www-form-urlencoded', charset: 'utf-8');
+      req.write(body);
+      final res = await req.close();
+      await res.drain<void>();
+      return res.statusCode;
+    }
+
+    final s = await PhoneInputSession.start(
+        host: InternetAddress.loopbackIPv4,
+        fields: const [
+          PhoneFieldSpec(key: 'title', label: 'Title', initial: 'Old'),
+          PhoneFieldSpec(
+              key: 'summary',
+              label: 'Summary',
+              type: PhoneFieldType.multiline,
+              initial: 'a'),
+          PhoneFieldSpec(
+              key: 'secret',
+              label: 'Password',
+              type: PhoneFieldType.password,
+              initial: 'sshh'),
+        ]);
+    final (code, page) = await get(s.url);
+    expect(code, 200);
+    expect(page, contains('name="title"'));
+    expect(page, contains('name="summary"'));
+    expect(page, contains('<textarea name="summary"')); // multiline
+    expect(page, contains('type="password"'));
+    expect(page, isNot(contains('sshh'))); // password never pre-filled
+    expect(page, contains('Old')); // text field pre-filled
+    expect(
+        await post(
+            s.url,
+            'title=${Uri.encodeQueryComponent('New')}'
+                '&summary=${Uri.encodeQueryComponent('one\r\ntwo')}'
+                '&secret=${Uri.encodeQueryComponent('pw')}'),
+        200);
+    // CRLF→LF on the multiline value.
+    expect(await s.values, {'title': 'New', 'summary': 'one\ntwo', 'secret': 'pw'});
   });
 
   test('phone input prefers the Wi-Fi or Ethernet address', () {
@@ -7795,14 +7864,13 @@ void main() {
   });
 
   testWidgets('TV: a text field can be typed on the phone', (tester) async {
-    final value = Completer<String>();
+    final value = Completer<Map<String, String>>();
     var closed = false;
     final saved = startPhoneInput;
     addTearDown(() => startPhoneInput = saved);
     String? asked;
-    startPhoneInput = ({required label, obscure = false, multiline = false,
-        initial = ''}) async {
-      asked = label;
+    startPhoneInput = ({required fields}) async {
+      asked = fields.single.label;
       return FakePhoneInput('http://192.168.1.50:41234/K7QXPM', value.future,
           () => closed = true);
     };
@@ -7820,11 +7888,28 @@ void main() {
     expect(tester.widget<QrImageView>(find.byType(QrImageView)).semanticsLabel,
         'http://192.168.1.50:41234/K7QXPM');
 
-    value.complete('nas:8096');
+    value.complete({'v': 'nas:8096'});
     await tester.pumpAndSettle();
     expect(find.text('http://192.168.1.50:41234/K7QXPM'), findsNothing);
     expect(find.widgetWithText(TextField, 'nas:8096'), findsOneWidget);
     expect(closed, isTrue);
+  });
+
+  testWidgets('TV: phoneTypeButton ignores an empty answer', (tester) async {
+    final saved = startPhoneInput;
+    addTearDown(() => startPhoneInput = saved);
+    startPhoneInput = ({required fields}) async =>
+        FakePhoneInput('http://x/Y', Future.value(const {'v': ''}), () {});
+
+    await _pump(tester, const Size(1920, 1080), tv: true, demo: false);
+    await tester.tap(find.text('Connect Jellyfin'));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField).first;
+    await tester.enterText(field, 'keepme');
+    await tester.tap(find.byTooltip('Type on your phone').first);
+    await tester.pumpAndSettle();
+    // An empty phone answer leaves the field unchanged (no regression).
+    expect(find.widgetWithText(TextField, 'keepme'), findsOneWidget);
   });
 
   testWidgets('TV: the remote reaches the phone button and leaves the field',
