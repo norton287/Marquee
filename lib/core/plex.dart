@@ -1343,9 +1343,15 @@ class PlexBackend extends MediaBackend {
     if (item.external) return const {};
     if (item.kind == MediaKind.playlist) return MediaBackend.playlistActions(item);
     final actions = _manageActionsFor(item.kind);
-    if (actions.isEmpty || !await _canDelete()) return actions;
+    // Subtitle search mirrors the player: offered whenever the server can do
+    // it, independent of delete/ownership rights.
+    final subs = canSearchSubtitles(item)
+        ? const {ManageAction.subtitles}
+        : const <ManageAction>{};
+    if (actions.isEmpty || !await _canDelete()) return {...actions, ...subs};
     return {
       ...actions,
+      ...subs,
       ManageAction.delete,
       if (deletableVersions(item).isNotEmpty) ManageAction.deleteVersion,
     };

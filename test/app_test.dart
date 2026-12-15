@@ -7001,6 +7001,50 @@ void main() {
     expect(rec.lastSearch, ('Heat', 1995));
   });
 
+  test('Manage: subtitle search offered for movies and episodes, not shows',
+      () async {
+    final demo = DemoBackend(demoServer);
+    final movies = await demo.libraryItems(const Library(
+        serverId: 'demo', id: 'movies', title: 'Movies', kind: LibraryKind.movies));
+    expect(await demo.manageActions(movies.items.first),
+        contains(ManageAction.subtitles));
+
+    final shows = await demo.libraryItems(const Library(
+        serverId: 'demo', id: 'shows', title: 'TV Shows', kind: LibraryKind.shows));
+    final show = shows.items.first;
+    expect(await demo.manageActions(show),
+        isNot(contains(ManageAction.subtitles)));
+    final season = (await demo.children(show)).first;
+    final episode = (await demo.children(season)).first;
+    expect(await demo.manageActions(episode),
+        contains(ManageAction.subtitles));
+  });
+
+  testWidgets(
+      'Manage: Search subtitles downloads and confirms (TV), cancel does not',
+      (tester) async {
+    await openDemoMovie(tester, 'Blue Hour', tv: true);
+    await tester.tap(find.byTooltip('Manage'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Search subtitles…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Search subtitles'), findsOneWidget); // panel open
+
+    // Close without downloading: no confirmation.
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Added'), findsNothing);
+
+    // Reopen and download the first result → confirmation.
+    await tester.tap(find.byTooltip('Manage'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Search subtitles…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ListTile).first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Added'), findsOneWidget);
+  });
+
   test('Upload poster: Plex sends raw bytes or a link', () async {
     final reqs = <RequestOptions>[];
     final dio = Dio(BaseOptions(baseUrl: 'http://h'))
@@ -7672,6 +7716,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Manage'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Delete a version…'));
     await tester.tap(find.text('Delete a version…'));
     await tester.pumpAndSettle();
 
@@ -7730,6 +7775,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Manage'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Delete a version…'));
     await tester.tap(find.text('Delete a version…'));
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.select); // first version

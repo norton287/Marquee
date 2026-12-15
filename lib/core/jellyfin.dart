@@ -1414,9 +1414,15 @@ class JellyfinBackend extends MediaBackend {
     if (item.kind == MediaKind.playlist) return MediaBackend.playlistActions(item);
     if (!await _admin()) return const {};
     final actions = _manageActionsFor(item.kind);
-    if (actions.isEmpty || !await _canDelete()) return actions;
+    // Subtitle search is admin-gated on Jellyfin like the rest of its Manage
+    // menu (the server needs elevated rights to download subtitles).
+    final subs = canSearchSubtitles(item)
+        ? const {ManageAction.subtitles}
+        : const <ManageAction>{};
+    if (actions.isEmpty || !await _canDelete()) return {...actions, ...subs};
     return {
       ...actions,
+      ...subs,
       ManageAction.delete,
       if (deletableVersions(item).isNotEmpty) ManageAction.deleteVersion,
     };
