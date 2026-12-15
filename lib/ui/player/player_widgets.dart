@@ -447,7 +447,7 @@ class SubtitleSearchPanel extends StatefulWidget {
   final String initialLanguage;
   final String? versionId;
 
-  /// The bottom button's label. Null → "Back to <movie/episode>" (the player's
+  /// The bottom button's label. Null → `Back to <movie/episode>` (the player's
   /// framing); the Manage menu passes "Close".
   final String? closeLabel;
 
