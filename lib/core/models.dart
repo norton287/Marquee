@@ -869,6 +869,7 @@ enum ManageAction {
   upload('Upload poster…'),
   background('Change background…'),
   uploadBackground('Upload background…'),
+  subtitles('Search subtitles…'),
   delete('Delete…'),
   deleteVersion('Delete a version…'),
   removeFromPlaylist('Remove from playlist…'),

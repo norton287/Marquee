@@ -706,7 +706,10 @@ class DemoBackend extends MediaBackend {
       _ => const <ManageAction>{},
     };
     // The sample library lets you try deleting (in memory only).
-    return actions.isEmpty ? actions : {...actions, ManageAction.delete};
+    final managed = actions.isEmpty ? actions : {...actions, ManageAction.delete};
+    return canSearchSubtitles(item)
+        ? {...managed, ManageAction.subtitles}
+        : managed;
   }
 
   @override

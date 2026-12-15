@@ -439,12 +439,17 @@ class SubtitleSearchPanel extends StatefulWidget {
     required this.item,
     required this.initialLanguage,
     this.versionId,
+    this.closeLabel,
   });
 
   final MediaBackend backend;
   final MediaItem item;
   final String initialLanguage;
   final String? versionId;
+
+  /// The bottom button's label. Null → `Back to <movie/episode>` (the player's
+  /// framing); the Manage menu passes "Close".
+  final String? closeLabel;
 
   @override
   State<SubtitleSearchPanel> createState() => _SubtitleSearchPanelState();
@@ -465,7 +470,7 @@ class _SubtitleSearchPanelState extends State<SubtitleSearchPanel> {
 
   String get _noun =>
       widget.item.kind == MediaKind.episode ? 'episode' : 'movie';
-  String get _backLabel => 'Back to $_noun';
+  String get _backLabel => widget.closeLabel ?? 'Back to $_noun';
 
   @override
   void initState() {

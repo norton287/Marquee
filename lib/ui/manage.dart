@@ -10,6 +10,7 @@ import '../core/models.dart';
 import '../core/phone_input.dart' show PhoneFieldType;
 import '../core/providers.dart';
 import 'phone_input.dart';
+import 'player/player_widgets.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -56,6 +57,7 @@ class ManageButton extends ConsumerWidget {
         ManageAction.upload => Icons.upload_file_rounded,
         ManageAction.background => Icons.wallpaper_rounded,
         ManageAction.uploadBackground => Icons.add_photo_alternate_outlined,
+        ManageAction.subtitles => Icons.closed_caption_outlined,
         ManageAction.delete => Icons.delete_forever_outlined,
         ManageAction.deleteVersion => Icons.layers_clear_outlined,
         ManageAction.removeFromPlaylist => Icons.remove_circle_outline_rounded,
@@ -116,6 +118,18 @@ class ManageButton extends ConsumerWidget {
       case ManageAction.match:
         await showPanel<void>(context,
             width: 460, builder: (_) => _MatchPanel(item: item));
+      case ManageAction.subtitles:
+        final s = container.read(settingsProvider);
+        final stream = await showPanel<MediaStreamInfo>(context,
+            width: 440,
+            builder: (_) => SubtitleSearchPanel(
+                  backend: backend,
+                  item: item,
+                  closeLabel: 'Close',
+                  initialLanguage:
+                      s.subtitleLanguage ?? s.audioLanguage ?? 'eng',
+                ));
+        if (stream != null) say('Added subtitles to ${item.title}');
       case ManageAction.poster || ManageAction.background:
         await showPanel<void>(context,
             width: 460,
