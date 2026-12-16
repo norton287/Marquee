@@ -526,6 +526,40 @@ class JellyfinBackend extends MediaBackend {
   Future<List<MediaItem>> dropHiddenForTest(List<MediaItem> items) =>
       _dropHidden(items);
 
+  /// Jellyfin items don't carry a library, so to find a playlist's library we
+  /// read its first item and ask each hidden library "is this id inside you?"
+  /// (same `parentId=<lib>` trick as [_dropHidden]). Returns the hidden
+  /// library's id if it owns the first item; null means visible or unknown
+  /// (a failed probe keeps the playlist visible).
+  @override
+  Future<String?> playlistLibraryId(MediaItem playlist) async {
+    if (hiddenLibraries.isEmpty) return null;
+    final List<MediaItem> first;
+    try {
+      first = await _list('/Playlists/${playlist.id}/Items',
+          {'limit': 1, 'enableImages': false, 'enableUserData': false});
+    } catch (_) {
+      return null;
+    }
+    if (first.isEmpty) return null;
+    final firstId = first.first.id;
+    for (final lib in hiddenLibraries) {
+      try {
+        final r = await _dio.get<Map<String, dynamic>>('/Items',
+            queryParameters: {
+              'userId': _uid,
+              'ids': firstId,
+              'parentId': lib,
+              'recursive': true,
+              'enableImages': false,
+              'enableUserData': false,
+            });
+        if (((r.data?['Items'] as List?) ?? const []).isNotEmpty) return lib;
+      } catch (_) {}
+    }
+    return null;
+  }
+
   static bool _hasVideo(Library l) => l.kind != LibraryKind.music;
   static bool _hasShows(Library l) =>
       l.kind == LibraryKind.shows || l.kind == LibraryKind.other;
@@ -861,11 +895,12 @@ class JellyfinBackend extends MediaBackend {
       });
 
   @override
-  Future<List<MediaItem>> playlists() => _list('/Items', {
+  Future<List<MediaItem>> playlists() async => visiblePlaylists(
+      await _list('/Items', {
         'includeItemTypes': 'Playlist',
         'recursive': true,
         'sortBy': 'SortName',
-      });
+      }));
 
   @override
   Future<List<MediaItem>> folders(Library library) => _list('/Items',
@@ -1657,12 +1692,12 @@ class JellyfinBackend extends MediaBackend {
       'sortBy': 'SortName',
       'fields': _listFields,
     });
-    return [
+    return visiblePlaylists([
       for (final raw in (r.data?['Items'] as List?) ?? const [])
         // A playlist holds one media type; an empty one may not say yet.
         if ((raw as Map)['MediaType'] == null || raw['MediaType'] == type)
           parse(raw as Map<String, dynamic>),
-    ];
+    ]);
   }
 
   @override

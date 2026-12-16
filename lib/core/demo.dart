@@ -574,10 +574,10 @@ class DemoBackend extends MediaBackend {
           : const [];
 
   @override
-  Future<List<MediaItem>> playlists() async => [
+  Future<List<MediaItem>> playlists() async => visiblePlaylists([
         _playlist,
         ..._userPlaylists,
-      ].where((p) => !_deleted.contains(p.id)).map(_withCount).toList();
+      ].where((p) => !_deleted.contains(p.id)).map(_withCount).toList());
 
   MediaItem _withCount(MediaItem p) => MediaItem(
       serverId: p.serverId,

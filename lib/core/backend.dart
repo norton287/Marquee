@@ -82,6 +82,36 @@ abstract class MediaBackend {
               i.libraryId == null || !hiddenLibraries.contains(i.libraryId))
           .toList();
 
+  /// Which library a playlist belongs to, for [visiblePlaylists]. Default:
+  /// the playlist's own [MediaItem.libraryId] (Plex when the server set
+  /// `librarySectionID`), else the first child's library. Null means
+  /// "can't tell": the playlist stays visible. Jellyfin overrides this
+  /// because its items don't carry a library.
+  Future<String?> playlistLibraryId(MediaItem playlist) async {
+    if (playlist.libraryId != null) return playlist.libraryId;
+    try {
+      for (final i in await children(playlist)) {
+        if (i.libraryId != null) return i.libraryId;
+      }
+    } catch (_) {
+      // Resolution failure keeps the playlist visible.
+    }
+    return null;
+  }
+
+  /// Drops playlists whose library is hidden. Resolves each library via
+  /// [playlistLibraryId] (in parallel). A pass-through when no library is
+  /// hidden.
+  Future<List<MediaItem>> visiblePlaylists(List<MediaItem> playlists) async {
+    if (hiddenLibraries.isEmpty || playlists.isEmpty) return playlists;
+    final libs = await Future.wait(playlists.map(playlistLibraryId));
+    return [
+      for (var i = 0; i < playlists.length; i++)
+        if (libs[i] == null || !hiddenLibraries.contains(libs[i]))
+          playlists[i],
+    ];
+  }
+
   /// Whether [scanLibrary] does anything on this server.
   bool get canScanLibraries => false;
 

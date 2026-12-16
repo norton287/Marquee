@@ -869,9 +869,9 @@ class PlexBackend extends MediaBackend {
 
   @override
   Future<List<MediaItem>> playlists() async =>
-      _items(await _get('/playlists'))
+      visiblePlaylists(_items(await _get('/playlists'))
           .where((p) => p.kind == MediaKind.playlist)
-          .toList();
+          .toList());
 
   @override
   Future<List<MediaItem>> folders(Library library) async =>
@@ -1639,7 +1639,8 @@ class PlexBackend extends MediaBackend {
   Future<List<MediaItem>> playlistsFor(MediaItem item) async {
     final c = await _get('/playlists',
         {'playlistType': ?_playlistType(item), 'smart': 0});
-    return _items(c).where((p) => p.kind == MediaKind.playlist).toList();
+    return visiblePlaylists(
+        _items(c).where((p) => p.kind == MediaKind.playlist).toList());
   }
 
   /// `id` narrows a playlist's items to that video (verified on PMS 1.43.5:
@@ -1665,10 +1666,10 @@ class PlexBackend extends MediaBackend {
 
   /// Smart ones too ("❤️ Tracks", rules): Plex fills their items when read.
   @override
-  Future<List<MediaItem>> musicPlaylists() async =>
+  Future<List<MediaItem>> musicPlaylists() async => visiblePlaylists(
       _items(await _get('/playlists', {'playlistType': 'audio'}))
           .where((p) => p.kind == MediaKind.playlist)
-          .toList();
+          .toList());
 
   @override
   Future<void> addToPlaylist(MediaItem playlist, MediaItem item) async {

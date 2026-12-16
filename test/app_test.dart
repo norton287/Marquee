@@ -1200,6 +1200,105 @@ void main() {
     expect(calls, ['/Items?parentId=movies', '/Items?parentId=tunes']);
   });
 
+  test('Plex playlists in a hidden library drop out of the lists', () async {
+    final calls = <String>[];
+    final dio = Dio(BaseOptions(baseUrl: 'http://h'))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+        calls.add(o.path);
+        final data = switch (o.path) {
+          '/playlists' => {'MediaContainer': {'Metadata': [
+              // Server set librarySectionID on this one: filtered directly.
+              {'ratingKey': '1', 'type': 'playlist', 'title': 'Kids Mix',
+               'librarySectionID': 2},
+              // No librarySectionID: resolver reads the first child.
+              {'ratingKey': '2', 'type': 'playlist', 'title': 'Grown-ups'},
+              {'ratingKey': '3', 'type': 'playlist', 'title': 'Mixed'},
+            ]}},
+          '/playlists/2/items' => {'MediaContainer': {'Metadata': [
+              {'ratingKey': 'm20', 'type': 'movie', 'title': 'Heat',
+               'librarySectionID': 1},
+            ]}},
+          '/playlists/3/items' => {'MediaContainer': {'Metadata': [
+              {'ratingKey': 'm30', 'type': 'movie', 'title': 'Up',
+               'librarySectionID': 2},
+            ]}},
+          _ => <String, dynamic>{},
+        };
+        h.resolve(Response(
+            requestOptions: o, data: jsonDecode(jsonEncode(data)),
+            statusCode: 200));
+      }));
+    final plex = PlexBackend(
+        const ServerConfig(id: 'p', kind: ServerKind.plex, name: 'P',
+            baseUrl: 'http://h', token: 't'),
+        dio: dio)
+      ..hiddenLibraries = {'2'};
+    final out = await plex.playlists();
+    expect(out.map((p) => p.title), ['Grown-ups']);
+    // Playlist 1 was skipped by its own librarySectionID; 2 and 3 were
+    // resolved through their first child (2 keeps, 3 drops).
+    expect(calls, containsAll(['/playlists', '/playlists/2/items',
+        '/playlists/3/items']));
+    expect(calls.where((c) => c == '/playlists/1/items'), isEmpty);
+  });
+
+  test('Jellyfin drops playlists whose first item lives in a hidden library',
+      () async {
+    final calls = <String>[];
+    final dio = Dio(BaseOptions(baseUrl: 'http://jf'))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+        final q = o.queryParameters;
+        calls.add('${o.path} '
+            'types=${q['includeItemTypes']} '
+            'ids=${q['ids']} '
+            'parentId=${q['parentId']}');
+        Map<String, dynamic> items(List<Map<String, dynamic>> xs) =>
+            {'Items': xs};
+        final data = switch (o.path) {
+          // The playlist list itself.
+          '/Items' when q['includeItemTypes'] == 'Playlist' => items([
+              {'Id': 'pl1', 'Name': 'Kid Night', 'Type': 'Playlist',
+               'MediaType': 'Video'},
+              {'Id': 'pl2', 'Name': 'Movies', 'Type': 'Playlist',
+               'MediaType': 'Video'},
+            ]),
+          // First-item reads for the resolver.
+          '/Playlists/pl1/Items' => items([
+              {'Id': 'k1', 'Name': 'Cars', 'Type': 'Movie'},
+            ]),
+          '/Playlists/pl2/Items' => items([
+              {'Id': 'm1', 'Name': 'Heat', 'Type': 'Movie'},
+            ]),
+          // Probe: is this id in the hidden library? Only k1 is.
+          '/Items' when q['parentId'] == 'kids' && q['ids'] == 'k1' =>
+            items([{'Id': 'k1', 'Name': 'Cars', 'Type': 'Movie'}]),
+          '/Items' when q['parentId'] == 'kids' => items(const []),
+          _ => <String, dynamic>{'Items': const []},
+        };
+        h.resolve(Response(
+            requestOptions: o, data: jsonDecode(jsonEncode(data)),
+            statusCode: 200));
+      }));
+    final jf = JellyfinBackend(
+        const ServerConfig(id: 'j', kind: ServerKind.jellyfin, name: 'J',
+            baseUrl: 'http://jf', token: 't', userId: 'u'),
+        dio: dio)
+      ..hiddenLibraries = {'kids'};
+    final out = await jf.playlists();
+    expect(out.map((p) => p.title), ['Movies']);
+  });
+
+  test('Demo playlists in a hidden library are dropped from the lists',
+      () async {
+    final demo = DemoBackend(demoServer)
+      ..hiddenLibraries = {'movies'};
+    // The built-in playlist's first entries are movies, so hiding the
+    // movies library should hide it. (The built-in holds more episodes than
+    // movies, but the resolver stops at the first libraried child.)
+    final out = await demo.playlists();
+    expect(out.any((p) => p.id == 'p0'), isFalse);
+  });
+
   testWidgets('TV remote can reach the side menu and come back',
       (tester) async {
     await _pump(tester, const Size(1920, 1080), tv: true);
