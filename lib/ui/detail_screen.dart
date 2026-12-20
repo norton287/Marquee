@@ -34,6 +34,9 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// Play on a show, season, album, playlist or collection: find the right
   /// thing to start with, or shuffle all playable items when [shuffle] is true.
   Future<void> _playContainer(MediaItem item, {bool shuffle = false}) async {
+    // Play and Shuffle stay enabled while this runs: a disabled button can't
+    // hold focus, so the TV remote would jump to the next one.
+    if (_busy) return;
     setState(() {
       _busy = true;
       _shuffling = shuffle;
@@ -427,7 +430,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         else if (playableContainer) ...[
           FilledButton.icon(
             autofocus: l.tv,
-            onPressed: _busy ? null : () => _playContainer(item),
+            onPressed: () => _playContainer(item),
             icon: _busy && !_shuffling
                 ? const SizedBox(
                     width: 18,
@@ -437,8 +440,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             label: const Text('Play'),
           ),
           OutlinedButton.icon(
-            onPressed:
-                _busy ? null : () => _playContainer(item, shuffle: true),
+            onPressed: () => _playContainer(item, shuffle: true),
             icon: _busy && _shuffling
                 ? const SizedBox(
                     width: 18,

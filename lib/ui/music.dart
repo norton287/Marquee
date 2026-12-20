@@ -415,7 +415,10 @@ class NowPlayingPanel extends ConsumerWidget {
             IconButton(
               tooltip: 'Next',
               iconSize: 36,
-              onPressed: s.hasNext ? ctl.next : null,
+              // Dimmed, not disabled, on the last track: disabling it would
+              // throw the TV remote's focus off the button just pressed.
+              color: s.hasNext ? null : Theme.of(context).disabledColor,
+              onPressed: ctl.next, // does nothing on the last track
               icon: const Icon(Icons.skip_next_rounded),
             ),
             const SizedBox(width: 8),

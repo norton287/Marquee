@@ -235,6 +235,18 @@ class FlakyDemo extends DemoBackend {
   }
 }
 
+/// A server whose track lists can be held back, like a slow real one.
+class SlowListDemo extends DemoBackend {
+  SlowListDemo() : super(demoServer);
+
+  Completer<void>? gate;
+  @override
+  Future<List<MediaItem>> children(MediaItem item) async {
+    await gate?.future;
+    return super.children(item);
+  }
+}
+
 /// A server with a smart music playlist that can't be added to by hand.
 class SmartListDemo extends DemoBackend {
   SmartListDemo() : super(demoServer);
@@ -675,6 +687,95 @@ void main() {
     expect(focusedLabel(), isIn(['Play', 'Shuffle']));
     expect(scrollPx(), closeTo(0, 0.5));
     expect(tester.getTopLeft(playFinder).dy, closeTo(initialPlayTop, 1));
+  });
+
+  testWidgets('TV: Play and Shuffle keep the remote focus while they work',
+      (tester) async {
+    final player = FakeTrackPlayer();
+    final slow = SlowListDemo();
+    await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+      trackPlayerFactoryProvider.overrideWithValue(() => player),
+      backendsProvider.overrideWithValue(<String, MediaBackend>{'demo': slow}),
+    ]);
+    tester.view.devicePixelRatio = 2;
+    await tester.pumpAndSettle();
+    final demo = DemoBackend(demoServer);
+    final music = await demo.libraryItems(const Library(
+        serverId: 'demo',
+        id: 'music',
+        title: 'Music',
+        kind: LibraryKind.music));
+    openItem(tester.element(find.byType(HomeScreen)), music.items.first);
+    await tester.pumpAndSettle();
+
+    // The button's own node, not just something on screen around its label.
+    bool focused(String label) =>
+        Focus.of(tester.element(find.text(label))).hasPrimaryFocus;
+
+    for (final label in ['Play', 'Shuffle']) {
+      if (label == 'Shuffle') {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+      }
+      expect(focused(label), isTrue, reason: 'before pressing $label');
+      final before = player.calls.length;
+      final gate = slow.gate = Completer<void>();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      // The spinner animates, so pumpAndSettle would never return here.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(focused(label), isTrue, reason: 'while $label is loading');
+      gate.complete();
+      slow.gate = null;
+      await tester.pumpAndSettle();
+      expect(player.calls.length, greaterThan(before), reason: label);
+      expect(focused(label), isTrue, reason: 'after pressing $label');
+    }
+  });
+
+  testWidgets('TV: Next keeps the remote focus on reaching the last track',
+      (tester) async {
+    await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+      trackPlayerFactoryProvider.overrideWithValue(() => FakeTrackPlayer()),
+    ]);
+    tester.view.devicePixelRatio = 2;
+    await tester.pumpAndSettle();
+    ProviderScope.containerOf(tester.element(find.byType(HomeScreen)))
+        .read(musicProvider.notifier)
+        .playQueue(const [
+      MediaItem(serverId: 'demo', id: 't1', kind: MediaKind.track, title: 'One'),
+      MediaItem(serverId: 'demo', id: 't2', kind: MediaKind.track, title: 'Two'),
+    ], 0);
+    await tester.pumpAndSettle();
+    showPanel<void>(tester.element(find.byType(HomeScreen)),
+        builder: (_) => const NowPlayingPanel());
+    await tester.pumpAndSettle();
+
+    // The mini player behind the panel has its own Next.
+    bool onNext() => Focus.of(tester.element(find.descendant(
+            of: find.byType(NowPlayingPanel),
+            matching: find.byIcon(Icons.skip_next_rounded))))
+        .hasPrimaryFocus;
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(onNext(), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    final music = ProviderScope.containerOf(
+            tester.element(find.byType(NowPlayingPanel)))
+        .read(musicProvider);
+    expect(music.index, 1);
+    expect(onNext(), isTrue);
+    // Pressing again on the last track does nothing and stays put.
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(
+        ProviderScope.containerOf(tester.element(find.byType(NowPlayingPanel)))
+            .read(musicProvider)
+            .index,
+        1);
+    expect(onNext(), isTrue);
   });
 
   testWidgets('search finds demo titles across kinds', (tester) async {
