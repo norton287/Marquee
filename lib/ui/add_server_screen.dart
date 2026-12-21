@@ -386,9 +386,13 @@ class _PlexProfileDialogState extends ConsumerState<_PlexProfileDialog> {
                   keyboardType: TextInputType.number,
                   textInputAction: TextInputAction.done,
                   maxLength: 4,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: '4-digit PIN',
-                    prefixIcon: Icon(Icons.lock_outline_rounded),
+                    prefixIcon: const Icon(Icons.lock_outline_rounded),
+                    // On TV the system keyboard is suppressed, so give the
+                    // owner a QR / phone way in.
+                    suffixIcon: phoneTypeButton(context, _pinController,
+                        label: '4-digit PIN', obscure: true),
                     counterText: '',
                   ),
                   onSubmitted: (v) => _pick(pinTarget, pin: v.trim()),
@@ -726,9 +730,13 @@ class _PlexFlowState extends ConsumerState<_PlexFlow> {
             keyboardType: TextInputType.number,
             textInputAction: TextInputAction.done,
             maxLength: 4,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               hintText: '4-digit PIN',
-              prefixIcon: Icon(Icons.lock_outline_rounded),
+              prefixIcon: const Icon(Icons.lock_outline_rounded),
+              // On TV the system keyboard is suppressed, so give the
+              // owner a QR / phone way in.
+              suffixIcon: phoneTypeButton(context, _profilePinController,
+                  label: '4-digit PIN', obscure: true),
               counterText: '',
             ),
             onSubmitted: (v) => _selectProfile(pinTarget, pin: v.trim()),
