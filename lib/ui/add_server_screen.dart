@@ -379,23 +379,25 @@ class _PlexProfileDialogState extends ConsumerState<_PlexProfileDialog> {
                   ],
                 ),
                 const SizedBox(height: 16),
-                TextField(
-                  controller: _pinController,
-                  autofocus: true,
-                  obscureText: true,
-                  keyboardType: TextInputType.number,
-                  textInputAction: TextInputAction.done,
-                  maxLength: 4,
-                  decoration: InputDecoration(
-                    hintText: '4-digit PIN',
-                    prefixIcon: const Icon(Icons.lock_outline_rounded),
-                    // On TV the system keyboard is suppressed, so give the
-                    // owner a QR / phone way in.
-                    suffixIcon: phoneTypeButton(context, _pinController,
-                        label: '4-digit PIN', obscure: true),
-                    counterText: '',
+                RemoteTextField(
+                  child: TextField(
+                    controller: _pinController,
+                    autofocus: true,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.done,
+                    maxLength: 4,
+                    decoration: InputDecoration(
+                      hintText: '4-digit PIN',
+                      prefixIcon: const Icon(Icons.lock_outline_rounded),
+                      // On TV the system keyboard is suppressed, so give the
+                      // owner a QR / phone way in.
+                      suffixIcon: phoneTypeButton(context, _pinController,
+                          label: '4-digit PIN', obscure: true),
+                      counterText: '',
+                    ),
+                    onSubmitted: (v) => _pick(pinTarget, pin: v.trim()),
                   ),
-                  onSubmitted: (v) => _pick(pinTarget, pin: v.trim()),
                 ),
               ] else if (users == null && _error == null) ...[
                 const SizedBox(height: 120, child: Loading()),
@@ -723,23 +725,25 @@ class _PlexFlowState extends ConsumerState<_PlexFlow> {
             style: TextStyle(color: Palette.muted),
           ),
           const SizedBox(height: 20),
-          TextField(
-            controller: _profilePinController,
-            autofocus: true,
-            obscureText: true,
-            keyboardType: TextInputType.number,
-            textInputAction: TextInputAction.done,
-            maxLength: 4,
-            decoration: InputDecoration(
-              hintText: '4-digit PIN',
-              prefixIcon: const Icon(Icons.lock_outline_rounded),
-              // On TV the system keyboard is suppressed, so give the
-              // owner a QR / phone way in.
-              suffixIcon: phoneTypeButton(context, _profilePinController,
-                  label: '4-digit PIN', obscure: true),
-              counterText: '',
+          RemoteTextField(
+            child: TextField(
+              controller: _profilePinController,
+              autofocus: true,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              textInputAction: TextInputAction.done,
+              maxLength: 4,
+              decoration: InputDecoration(
+                hintText: '4-digit PIN',
+                prefixIcon: const Icon(Icons.lock_outline_rounded),
+                // On TV the system keyboard is suppressed, so give the
+                // owner a QR / phone way in.
+                suffixIcon: phoneTypeButton(context, _profilePinController,
+                    label: '4-digit PIN', obscure: true),
+                counterText: '',
+              ),
+              onSubmitted: (v) => _selectProfile(pinTarget, pin: v.trim()),
             ),
-            onSubmitted: (v) => _selectProfile(pinTarget, pin: v.trim()),
           ),
           const SizedBox(height: 16),
           FilledButton(
