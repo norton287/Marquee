@@ -10072,6 +10072,53 @@ void main() {
     });
   });
 
+  testWidgets(
+      'moving on to the next video stops the old one only once its stream is replaced, and nothing for it follows',
+      (tester) async {
+    final vp = FakeVideoPlayer();
+    final demo = _ReportOrderDemo(() => vp.opens.length);
+    await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+      videoPlayerFactoryProvider.overrideWithValue(() => vp),
+      backendsProvider.overrideWithValue(<String, MediaBackend>{'demo': demo}),
+    ]);
+    final shows = await demo.libraryItems(const Library(
+        serverId: 'demo',
+        id: 'shows',
+        title: 'TV Shows',
+        kind: LibraryKind.shows));
+    final seasons = await demo.children(shows.items.first);
+    final eps = await demo.children(seasons.first);
+    playItem(tester.element(find.byType(HomeScreen)), eps.first, queue: eps);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    vp.emitStarted(const Duration(minutes: 20));
+    await tester.pump(const Duration(milliseconds: 300));
+    for (var i = 0; i < 30 && find.text('Play now').evaluate().isEmpty; i++) {
+      vp.emitPosition(const Duration(minutes: 19, seconds: 40));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    // The stream reaches its end (paused), then the next one starts.
+    vp.emitPlaying(false);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.mediaTrackNext);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    vp.emitStarted(const Duration(minutes: 20));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final old = demo.reports.where((r) => r.startsWith('${eps.first.id} '));
+    expect(old.last, '${eps.first.id} stopped @2',
+        reason: 'stopped last, after the second stream opened: ${demo.reports}');
+    expect(demo.reports.where((r) => r.contains(' stopped ')).length, 1);
+    expect(
+        demo.reports.indexOf('${eps.first.id} stopped @2') <
+            demo.reports.indexWhere((r) => r.startsWith('${eps[1].id} started')),
+        isTrue,
+        reason: '${demo.reports}');
+    await tester.pump(const Duration(seconds: 6));
+  });
+
   group('TV overlay and error popup buttons', () {
     testWidgets(
         'TV: player error overlay focuses Try again, keeps focus past hide timer, and D-pad clicks Try again and Back',
@@ -10836,6 +10883,20 @@ class _TrackingDemo extends DemoBackend {
       Duration position, PlayState state) {
     events.add('report:${state.name}');
     return super.reportProgress(item, source, position, state);
+  }
+}
+
+/// Notes each progress report with how many streams the player had opened
+/// by then, to check the order the server hears things in.
+class _ReportOrderDemo extends DemoBackend {
+  _ReportOrderDemo(this.opened) : super(demoServer);
+  final int Function() opened;
+  final reports = <String>[];
+
+  @override
+  Future<void> reportProgress(MediaItem item, PlaybackSource source,
+      Duration position, PlayState state) async {
+    reports.add('${item.id} ${state.name} @${opened()}');
   }
 }
 

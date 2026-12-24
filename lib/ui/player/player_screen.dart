@@ -509,6 +509,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       );
       await _player.setRate(_rate);
       if (!mounted || gen != _generation) return;
+      _flushStop(); // the old stream is closed now: stop its session
       setState(() => _loading = false);
       _report(PlayState.started);
       _reportTimer = Timer.periodic(const Duration(seconds: 10), (_) {
@@ -517,6 +518,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _armHide();
     } catch (e) {
       if (mounted && gen == _generation) {
+        _flushStop();
         setState(() {
           _error = e;
           _loading = false;
@@ -677,11 +679,39 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _report(PlayState state) {
     final source = _source;
+    if (source == null) return;
+    _enqueueReport(_item, source, _position.value, state);
+  }
+
+  /// Reports go to the server one at a time, in the order they were made:
+  /// a "paused" (the stream hitting its end) that overtook the "stopped"
+  /// behind it left the finished video paused on the server's stream list.
+  Future<void> _reportChain = Future.value();
+
+  /// The video that just ended or was skipped: told to the server as stopped
+  /// once its stream has really been replaced ([_flushStop]), not while the
+  /// player is still reading it (the server restarts or keeps a session whose
+  /// stream is still being fetched).
+  ({MediaItem item, PlaybackSource source, Duration at})? _pendingStop;
+
+  void _enqueueReport(
+      MediaItem item, PlaybackSource source, Duration at, PlayState state) {
     final backend = _backend;
-    if (source == null || backend == null) return;
-    backend
-        .reportProgress(_item, source, _position.value, state)
-        .then<void>((_) {}, onError: (Object _) {});
+    if (backend == null) return;
+    _reportChain = _reportChain.then((_) async {
+      // Progress for a stream that has been replaced would revive its session.
+      if (state != PlayState.stopped && !identical(_source, source)) return;
+      try {
+        await backend.reportProgress(item, source, at, state);
+      } catch (_) {}
+    });
+  }
+
+  void _flushStop() {
+    final stop = _pendingStop;
+    if (stop == null) return;
+    _pendingStop = null;
+    _enqueueReport(stop.item, stop.source, stop.at, PlayState.stopped);
   }
 
   void _tick(Duration p) {
@@ -817,12 +847,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     // Close out the episode that just ended so it is marked watched.
     final source = _source;
     final finished = _item;
-    final backend = _backend;
     final end = _duration > Duration.zero ? _duration : _position.value;
-    if (source != null && backend != null) {
-      backend
-          .reportProgress(finished, source, end, PlayState.stopped)
-          .then<void>((_) {}, onError: (Object _) {});
+    _flushStop(); // skipped again before the last one was sent
+    if (source != null) {
+      _pendingStop = (item: finished, source: source, at: end);
     }
     setState(() {
       if (_queueIndex >= 0 && _queueIndex + 1 < _queue.length) {
@@ -1189,6 +1217,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     for (final s in _subs) {
       s.cancel();
     }
+    _flushStop();
     // Final position, then refresh everything that shows watch state.
     final source = _source;
     final item = _item;
