@@ -1024,6 +1024,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
     }
 
+    // The Up next card's buttons take the arrows themselves: the seek and
+    // show-controls shortcuts below (and the geometric search) left the
+    // remote unable to reach either button or step between them (TV,
+    // 2026-12-24).
+    if (_upNext && _next != null && _moveInUpNextCard(key)) {
+      if (_controls) _armHide();
+      return KeyEventResult.handled;
+    }
+
     if (_controls) {
       _armHide();
       // Up from the scrubber: the geometric search left the remote on
@@ -1083,6 +1092,38 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  /// Arrow keys for the Up next card. Up from anything below it lands on
+  /// "Play now"; Left/Right step between its two buttons; Down goes back to
+  /// the controls. Returns whether the key was used.
+  bool _moveInUpNextCard(LogicalKeyboardKey key) {
+    if (_focusInCard) {
+      if (key == LogicalKeyboardKey.arrowLeft) {
+        _nextPlayFocus.requestFocus();
+      } else if (key == LogicalKeyboardKey.arrowRight) {
+        _nextDismissFocus.requestFocus();
+      } else if (key == LogicalKeyboardKey.arrowDown) {
+        _showControls(focusPlay: true);
+      } else if (key != LogicalKeyboardKey.arrowUp) {
+        return false;
+      }
+      return true;
+    }
+    if (key != LogicalKeyboardKey.arrowUp || _panelOpen) return false;
+    final from = FocusManager.instance.primaryFocus;
+    final card = _nextPlayFocus.rect;
+    // Controls hidden: nothing is focused but the player itself. Controls
+    // showing: only a control below the card goes up into it (the top bar's
+    // own Up/Down keep working).
+    if (_controls &&
+        from != null &&
+        from != _rootFocus &&
+        from.rect.center.dy < card.center.dy) {
+      return false;
+    }
+    _nextPlayFocus.requestFocus();
+    return true;
   }
 
   // -- window modes ---------------------------------------------------------

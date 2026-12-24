@@ -9995,6 +9995,83 @@ void main() {
     });
   });
 
+  group('Up next card on TV', () {
+    // The card appears 25 s before the end; the remote must reach both of its
+    // buttons and step between them, whether the controls are showing or not.
+    Future<(FakeVideoPlayer, bool Function(String))> openEnding(
+        WidgetTester tester) async {
+      final vp = FakeVideoPlayer();
+      await _pump(tester, const Size(1920, 1080), tv: true, overrides: [
+        videoPlayerFactoryProvider.overrideWithValue(() => vp),
+      ]);
+      final demo = DemoBackend(demoServer);
+      final shows = await demo.libraryItems(const Library(
+          serverId: 'demo',
+          id: 'shows',
+          title: 'TV Shows',
+          kind: LibraryKind.shows));
+      final seasons = await demo.children(shows.items.first);
+      final eps = await demo.children(seasons.first);
+      playItem(tester.element(find.byType(HomeScreen)), eps.first, queue: eps);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      vp.emitStarted(const Duration(minutes: 20));
+      await tester.pump(const Duration(milliseconds: 300)); // next + markers
+      // Position reports are ignored until the stream has opened.
+      for (var i = 0; i < 30 && find.text('Play now').evaluate().isEmpty; i++) {
+        vp.emitPosition(const Duration(minutes: 19, seconds: 40));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('Play now'), findsOneWidget);
+      // The 4 s auto-hide: the card stays, the controls go.
+      await tester.pump(const Duration(seconds: 5));
+      bool on(String label) => Focus.of(tester.element(find.text(label)))
+          .hasPrimaryFocus;
+      return (vp, on);
+    }
+
+    testWidgets('controls hidden: Up reaches Play now, Right reaches Dismiss',
+        (tester) async {
+      final (_, on) = await openEnding(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(on('Play now'), isTrue, reason: 'Up from hidden controls');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(on('Dismiss'), isTrue, reason: 'Right to Dismiss');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(on('Play now'), isTrue, reason: 'Left back to Play now');
+      await tester.pump(const Duration(seconds: 6));
+    });
+
+    testWidgets('controls showing: Up from the scrubber reaches the card',
+        (tester) async {
+      final (_, on) = await openEnding(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown); // show controls
+      await tester.pump(const Duration(milliseconds: 300));
+      bool onScrubber() =>
+          FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<SeekBar>() !=
+          null;
+      for (var i = 0; i < 4 && !onScrubber(); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      expect(onScrubber(), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(on('Play now'), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(on('Dismiss'), isTrue, reason: 'Right steps to Dismiss');
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Play now'), findsNothing, reason: 'OK dismisses');
+      await tester.pump(const Duration(seconds: 6));
+    });
+  });
+
   group('TV overlay and error popup buttons', () {
     testWidgets(
         'TV: player error overlay focuses Try again, keeps focus past hide timer, and D-pad clicks Try again and Back',
@@ -10670,6 +10747,7 @@ class FakeVideoPlayer implements VideoPlayer {
   }
 
   void emitPlaying(bool v) => _playing.add(v);
+  void emitPosition(Duration d) => _position.add(d);
 
   void emitError(String msg) => _error.add(msg);
 
