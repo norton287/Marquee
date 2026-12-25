@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/models.dart';
@@ -24,6 +25,100 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   String? _seasonId;
   bool _busy = false;
   bool _shuffling = false;
+
+  // A show page stacks three focus areas: the header buttons, the season
+  // chips and the episodes. Moving between them by "the nearest one in that
+  // direction" landed on whichever chip sat above or below the button the
+  // remote came from, so reaching Season 1 was luck (TV, 2026-12-25). Up and
+  // Down between the areas now go to fixed targets.
+  final _actionsNode = FocusNode(
+      debugLabel: 'header buttons', canRequestFocus: false, skipTraversal: true);
+  final _episodesNode = FocusNode(
+      debugLabel: 'episodes', canRequestFocus: false, skipTraversal: true);
+  final _chipNodes = <String, FocusNode>{};
+  String? _selectedChipId;
+
+  @override
+  void dispose() {
+    _actionsNode.dispose();
+    _episodesNode.dispose();
+    for (final n in _chipNodes.values) {
+      n.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Focus the selected season's chip (and scroll it into view).
+  bool _focusSeasonChip() {
+    final node = _chipNodes[_selectedChipId];
+    final context = node?.context;
+    if (node == null || context == null || !node.canRequestFocus) return false;
+    node.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted) {
+        Scrollable.ensureVisible(context,
+            alignment: 0.3, duration: const Duration(milliseconds: 200));
+      }
+    });
+    return true;
+  }
+
+  /// The control in [area] that is highest, then leftmost: a row's own tile,
+  /// not the small button at its end (tree order put that one first).
+  static FocusNode? _topLeft(FocusNode area) {
+    FocusNode? best;
+    for (final n in area.traversalDescendants) {
+      if (best == null) {
+        best = n;
+        continue;
+      }
+      final a = n.rect, b = best.rect;
+      if (a.top < b.top - 2 || ((a.top - b.top).abs() <= 2 && a.left < b.left)) {
+        best = n;
+      }
+    }
+    return best;
+  }
+
+  bool _focusFirstIn(FocusNode area) {
+    final first = _topLeft(area);
+    if (first == null) return false;
+    first.requestFocus();
+    return true;
+  }
+
+  static bool _isDown(KeyEvent e) =>
+      e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.arrowDown;
+  static bool _isUp(KeyEvent e) =>
+      e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.arrowUp;
+
+  /// Down from any header button: the selected season chip.
+  KeyEventResult _fromHeader(FocusNode _, KeyEvent e) =>
+      _isDown(e) && _focusSeasonChip()
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+
+  /// Up / Down on a season chip: the header's first button / the first episode.
+  KeyEventResult _fromChips(FocusNode _, KeyEvent e) {
+    if (_isUp(e) && _focusFirstIn(_actionsNode)) return KeyEventResult.handled;
+    if (_isDown(e) && _focusFirstIn(_episodesNode)) {
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Up from the first row of episodes: the selected season chip.
+  KeyEventResult _fromEpisodes(FocusNode _, KeyEvent e) {
+    if (!_isUp(e)) return KeyEventResult.ignored;
+    final at = FocusManager.instance.primaryFocus;
+    final first = _topLeft(_episodesNode);
+    if (at == null || first == null) return KeyEventResult.ignored;
+    // Anything on the first row (its tile or its Details button).
+    if (at.rect.center.dy > first.rect.bottom) return KeyEventResult.ignored;
+    return _focusSeasonChip()
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
 
   void _toast(Object e) {
     if (!mounted) return;
@@ -398,8 +493,8 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     // further Up ever brings the top of the page back (TV).
     return Builder(
       builder: (context) => Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
+        focusNode: _actionsNode,
+        onKeyEvent: kind == MediaKind.show ? _fromHeader : null,
         onFocusChange: (focused) {
           if (!focused) return;
           final position = Scrollable.of(context).position;
@@ -522,17 +617,24 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         final selected = list.where((s) => s.id == _seasonId).firstOrNull ??
             list.where((s) => !s.played && (s.index ?? 1) > 0).firstOrNull ??
             list.first;
+        _selectedChipId = selected.id;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const SizedBox(height: 18),
-            SingleChildScrollView(
+            Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: _fromChips,
+              child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               padding: EdgeInsets.symmetric(horizontal: l.gutter),
               child: Row(
                 children: [
                   for (final s in list) ...[
                     ChoiceChip(
+                      focusNode: _chipNodes.putIfAbsent(
+                          s.id, () => FocusNode(debugLabel: 'season ${s.title}')),
                       label: Text(s.title),
                       selected: s.id == selected.id,
                       onSelected: (_) => setState(() => _seasonId = s.id),
@@ -542,7 +644,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                 ],
               ),
             ),
-            _LeafList(parent: selected.ref),
+            ),
+            Focus(
+              focusNode: _episodesNode,
+              onKeyEvent: _fromEpisodes,
+              child: _LeafList(parent: selected.ref),
+            ),
           ],
         );
       },
