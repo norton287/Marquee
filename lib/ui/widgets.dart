@@ -770,7 +770,11 @@ class MediaSliverGrid extends StatelessWidget {
       sliver: SliverLayoutBuilder(builder: (context, c) {
         final cols = l.tv
             ? tvCols
-            : ((c.crossAxisExtent + gap) / (target + gap)).floor().clamp(2, 12);
+            : (l.phone && s != CardShape.landscape)
+                ? AppLayout.phonePosterColumns
+                : ((c.crossAxisExtent + gap) / (target + gap))
+                    .floor()
+                    .clamp(2, 12);
         final w = (c.crossAxisExtent - gap * (cols - 1)) / cols;
         final extent = w / cardAspect(s) + cardTextHeight(context);
         onLayout?.call(ListGeometry(

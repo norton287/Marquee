@@ -2405,6 +2405,10 @@ void main() {
       await openMusic(tester, size: const Size(1920, 1080), tv: true);
       tester.view.devicePixelRatio = 2;
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Tidal'), 200,
+          scrollable: find.byType(Scrollable).first);
+      await tester.ensureVisible(find.text('Tidal').first);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Tidal').first);
       await tester.pumpAndSettle();
       Focus.of(tester.element(find.text('Track 3'))).requestFocus();
@@ -2887,7 +2891,7 @@ void main() {
     });
   });
 
-  testWidgets('TV library grid fits seven posters across', (tester) async {
+  testWidgets('TV library grid fits four posters across', (tester) async {
     // A 1080p TV at the usual 2x density: 960x540 logical pixels.
     tester.view.devicePixelRatio = 2;
     await _pump(tester, const Size(1920, 1080), tv: true);
@@ -2905,13 +2909,32 @@ void main() {
       for (final e in cards.evaluate()) tester.getTopLeft(find.byWidget(e.widget)).dy
     ];
     final firstRow = tops.where((t) => t == tops.first).length;
-    expect(firstRow, 7);
-    // At least two full rows fit on the screen.
+    expect(firstRow, AppLayout.tvPosterColumns);
+    // One full row fits, and the next peeks in so it's clear there is more.
     final rowTops = tops.toSet().toList()..sort();
     expect(rowTops.length, greaterThanOrEqualTo(2));
-    final secondRowBottom =
-        tester.getBottomLeft(find.byWidget(cards.evaluate().elementAt(7).widget)).dy;
-    expect(secondRowBottom, lessThanOrEqualTo(540));
+    final firstRowBottom = tester.getBottomLeft(find.byWidget(cards.evaluate().first.widget)).dy;
+    expect(firstRowBottom, lessThanOrEqualTo(540));
+    final secondRowTop = tester.getTopLeft(find.byWidget(cards.evaluate().elementAt(AppLayout.tvPosterColumns).widget)).dy;
+    expect(secondRowTop, lessThan(540));
+  });
+
+  testWidgets('phone library grid shows three posters across', (tester) async {
+    await _pump(tester, const Size(390, 844));
+    await tester.tap(find.text('Libraries').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Movies').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'All'));
+    await tester.pumpAndSettle();
+    final cards = find.byType(MediaCard);
+    final tops = [
+      for (final e in cards.evaluate()) tester.getTopLeft(find.byWidget(e.widget)).dy
+    ];
+    expect(tops.where((t) => t == tops.first).length, AppLayout.phonePosterColumns);
+    // (390 - 2 * 16 gutter - 2 * 12 gap) / 3
+    expect(tester.getSize(find.byWidget(cards.evaluate().first.widget)).width,
+        closeTo((390 - 32 - 24) / 3, 0.5));
   });
 
   testWidgets('TV shelves use the same compact cards as grids',
@@ -2922,7 +2945,7 @@ void main() {
     tester.view.devicePixelRatio = 2;
     await tester.pumpAndSettle();
     const content = 960 - 104 - 48 * 2;
-    const poster = (content - 14 * 6) / 7; // ~96.6, was 176
+    const poster = (content - 14 * 3) / 4; // ~179.5
     const wide = (content - 14 * 3) / 4; // ~179.5, was 340
 
     final widths = {

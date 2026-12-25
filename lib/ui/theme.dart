@@ -194,13 +194,15 @@ class AppLayout extends InheritedWidget {
   bool get sideNav => !phone;
 
   double get gutter => tv ? 48 : (phone ? 16 : (tablet ? 24 : 36));
-  double get posterWidth =>
-      tv ? tvCardWidth(tvPosterColumns) : (phone ? 116 : (tablet ? 140 : 156));
+  double get posterWidth => tv
+      ? tvCardWidth(tvPosterColumns)
+      : (phone ? phoneCardWidth() : (tablet ? 140 : 156));
   double get landscapeWidth => tv
       ? tvCardWidth(tvLandscapeColumns)
       : (phone ? 248 : (tablet ? 280 : 304));
-  double get squareWidth =>
-      tv ? tvCardWidth(tvSquareColumns) : (phone ? 132 : 156);
+  double get squareWidth => tv
+      ? tvCardWidth(tvSquareColumns)
+      : (phone ? phoneCardWidth() : 156);
   double get shelfGap => tv ? 14 : (phone ? 10 : 14);
 
   /// Width of the side rail on TV (see `_SideNav` in shell.dart).
@@ -210,9 +212,17 @@ class AppLayout extends InheritedWidget {
   /// most TVs render at 2x (a 1080p panel is ~960 logical px wide), where
   /// fixed widths showed only three posters across. Shelves and grids share
   /// these column counts, so a card is the same size everywhere.
-  static const tvPosterColumns = 7;
-  static const tvSquareColumns = 6;
+  static const tvPosterColumns = 4;
+  static const tvSquareColumns = 4;
   static const tvLandscapeColumns = 4;
+
+  /// Phones show this many posters / covers across (shelves and grids).
+  static const phonePosterColumns = 3;
+
+  /// The card width that fits [phonePosterColumns] across a phone's width.
+  double phoneCardWidth() =>
+      (width - gutter * 2 - shelfGap * (phonePosterColumns - 1)) /
+      phonePosterColumns;
 
   /// The card width that fits [columns] across the TV content area.
   double tvCardWidth(int columns) {
