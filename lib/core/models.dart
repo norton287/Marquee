@@ -969,3 +969,23 @@ class SubtitleCandidate {
   final bool perfectMatch;
   final double? score;
 }
+
+/// A show's seasons or a season's episodes (or a whole show's episodes) in
+/// series order: season number, then episode number. Servers hand them back
+/// in the show's own "episode sorting" (Plex's "Newest first", Jellyfin's
+/// display order), which showed episodes in reverse and played them that way.
+/// A list that isn't all seasons or all episodes, or has one without a
+/// number, is left as the server sent it.
+List<MediaItem> inSeriesOrder(List<MediaItem> items) {
+  if (items.length < 2) return items;
+  final kind = items.first.kind;
+  if (kind != MediaKind.season && kind != MediaKind.episode) return items;
+  if (items.any((i) => i.kind != kind || i.index == null)) return items;
+  final at = {for (var n = 0; n < items.length; n++) items[n]: n};
+  return [...items]..sort((a, b) {
+      final bySeason = (a.parentIndex ?? 0).compareTo(b.parentIndex ?? 0);
+      if (bySeason != 0) return bySeason;
+      final byNumber = a.index!.compareTo(b.index!);
+      return byNumber != 0 ? byNumber : at[a]!.compareTo(at[b]!);
+    });
+}

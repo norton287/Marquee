@@ -908,10 +908,12 @@ class JellyfinBackend extends MediaBackend {
 
   @override
   Future<List<MediaItem>> children(MediaItem parent) => switch (parent.kind) {
-        MediaKind.show => _list('/Shows/${parent.id}/Seasons'),
+        MediaKind.show =>
+          _list('/Shows/${parent.id}/Seasons').then(inSeriesOrder),
         MediaKind.season => _list(
             '/Shows/${parent.parentId ?? parent.id}/Episodes',
-            {'seasonId': parent.id, 'fields': '$_listFields,Overview'}),
+            {'seasonId': parent.id, 'fields': '$_listFields,Overview'})
+            .then(inSeriesOrder),
         MediaKind.artist => _list('/Items', {
             'albumArtistIds': parent.id,
             'includeItemTypes': 'MusicAlbum',
@@ -1090,9 +1092,11 @@ class JellyfinBackend extends MediaBackend {
   Future<MediaItem?> nextEpisode(MediaItem episode) async {
     final series = episode.grandparentId;
     if (episode.kind != MediaKind.episode || series == null) return null;
-    final list = await _list('/Shows/$series/Episodes',
-        {'startItemId': episode.id, 'limit': 2});
-    return list.length > 1 ? list[1] : null;
+    // The whole series in season/episode order, whatever the show's own
+    // display order is: `startItemId` follows that order, which can be reversed.
+    final list = inSeriesOrder(await _list('/Shows/$series/Episodes'));
+    final i = list.indexWhere((e) => e.id == episode.id);
+    return (i < 0 || i + 1 >= list.length) ? null : list[i + 1];
   }
 
   @override

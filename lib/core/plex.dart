@@ -885,7 +885,10 @@ class PlexBackend extends MediaBackend {
       MediaKind.folder => parent.id,
       _ => '/library/metadata/${parent.id}/children',
     };
-    return _items(await _get(path));
+    final list = _items(await _get(path));
+    return parent.kind == MediaKind.show || parent.kind == MediaKind.season
+        ? inSeriesOrder(list)
+        : list;
   }
 
   @override
@@ -984,7 +987,8 @@ class PlexBackend extends MediaBackend {
   Future<MediaItem?> nextEpisode(MediaItem episode) async {
     final show = episode.grandparentId;
     if (episode.kind != MediaKind.episode || show == null) return null;
-    final all = _items(await _get('/library/metadata/$show/allLeaves'));
+    final all =
+        inSeriesOrder(_items(await _get('/library/metadata/$show/allLeaves')));
     final i = all.indexWhere((e) => e.id == episode.id);
     return (i < 0 || i + 1 >= all.length) ? null : all[i + 1];
   }
