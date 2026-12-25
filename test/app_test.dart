@@ -778,6 +778,70 @@ void main() {
     expect(onNext(), isTrue);
   });
 
+  testWidgets('TV: Up and Down between a show\'s buttons, season chips and episodes land on fixed targets',
+      (tester) async {
+    await _pump(tester, const Size(1920, 1080), tv: true);
+    tester.view.devicePixelRatio = 2;
+    await tester.pumpAndSettle();
+    final demo = DemoBackend(demoServer);
+    final shows = await demo.libraryItems(const Library(
+        serverId: 'demo',
+        id: 'shows',
+        title: 'TV Shows',
+        kind: LibraryKind.shows));
+    final show = shows.items.first;
+    final seasons = await demo.children(show);
+    expect(seasons.length, greaterThan(1));
+    openItem(tester.element(find.byType(HomeScreen)), show);
+    await tester.pumpAndSettle();
+
+    String? label() {
+      final f = FocusManager.instance.primaryFocus;
+      final ctx = f?.context;
+      if (ctx == null) return null;
+      final chip = ctx.findAncestorWidgetOfExactType<ChoiceChip>();
+      if (chip != null) return 'chip:${(chip.label as Text).data}';
+      if (ctx.findAncestorWidgetOfExactType<Pressable>() != null) return 'episode';
+      if (ctx.findAncestorWidgetOfExactType<FilledButton>() != null) return 'Play';
+      return 'other:${f?.debugLabel}';
+    }
+
+    Future<void> key(LogicalKeyboardKey k) async {
+      await tester.sendKeyEvent(k);
+      await tester.pumpAndSettle();
+    }
+
+    final selected = 'chip:${seasons.first.title}';
+    expect(label(), 'Play');
+    // Down from Play, and from a button far to its right, both reach the
+    // selected season, not whichever chip sits beneath them.
+    await key(LogicalKeyboardKey.arrowDown);
+    expect(label(), selected);
+    await key(LogicalKeyboardKey.arrowUp);
+    expect(label(), 'Play');
+    for (var i = 0; i < 3; i++) {
+      await key(LogicalKeyboardKey.arrowRight);
+    }
+    expect(label(), isNot('Play'));
+    await key(LogicalKeyboardKey.arrowDown);
+    expect(label(), selected);
+    // Right steps to the next season; Down goes to the first episode and Up
+    // from it returns to the selected chip.
+    await key(LogicalKeyboardKey.arrowRight);
+    expect(label(), 'chip:${seasons[1].title}');
+    await key(LogicalKeyboardKey.arrowLeft);
+    expect(label(), selected);
+    await key(LogicalKeyboardKey.arrowDown);
+    expect(label(), 'episode');
+    await key(LogicalKeyboardKey.arrowDown);
+    await key(LogicalKeyboardKey.arrowUp);
+    expect(label(), 'episode', reason: 'Up within the list moves one row');
+    await key(LogicalKeyboardKey.arrowUp);
+    expect(label(), selected);
+    await key(LogicalKeyboardKey.arrowUp);
+    expect(label(), 'Play');
+  });
+
   testWidgets('search finds demo titles across kinds', (tester) async {
     await _pump(tester, const Size(390, 844));
     await tester.tap(find.text('Search').last);
@@ -1387,6 +1451,77 @@ void main() {
       ..hiddenLibraries = {'kids'};
     final out = await jf.playlists();
     expect(out.map((p) => p.title), ['Movies']);
+  });
+
+  group('Episodes come in series order whatever the server sends', () {
+    // A show set to "Newest first" (Plex) or a reversed display order
+    // (Jellyfin) hands episodes back last to first.
+    MediaItem ep(int season, int n) => MediaItem(
+        serverId: 's', id: 'e$season$n', kind: MediaKind.episode,
+        title: 'S${season}E$n', parentIndex: season, index: n);
+
+    test('inSeriesOrder sorts by season then episode and leaves other lists alone', () {
+      final eps = [ep(2, 1), ep(1, 3), ep(1, 1), ep(2, 2), ep(1, 2)];
+      expect(inSeriesOrder(eps).map((e) => e.title),
+          ['S1E1', 'S1E2', 'S1E3', 'S2E1', 'S2E2']);
+      final noNumber = [ep(1, 2), const MediaItem(serverId: 's', id: 'x',
+          kind: MediaKind.episode, title: 'Extra')];
+      expect(inSeriesOrder(noNumber), noNumber);
+      final movies = [const MediaItem(serverId: 's', id: 'm2', kind: MediaKind.movie, title: 'B'),
+          const MediaItem(serverId: 's', id: 'm1', kind: MediaKind.movie, title: 'A')];
+      expect(inSeriesOrder(movies), movies);
+    });
+
+    test('Plex lists a season, and finds the next episode, in order', () async {
+      Map<String, dynamic> eps(List<int> order) => {'MediaContainer': {'Metadata': [
+            for (final n in order)
+              {'ratingKey': 'e$n', 'type': 'episode', 'title': 'Ep $n',
+               'index': n, 'parentIndex': 1, 'grandparentRatingKey': 'show'},
+          ]}};
+      final dio = Dio(BaseOptions(baseUrl: 'http://h'))
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          final data = switch (o.path) {
+            '/library/metadata/season1/children' => eps([3, 2, 1]),
+            '/library/metadata/show/allLeaves' => eps([3, 2, 1]),
+            _ => <String, dynamic>{},
+          };
+          h.resolve(Response(requestOptions: o,
+              data: jsonDecode(jsonEncode(data)), statusCode: 200));
+        }));
+      final plex = PlexBackend(
+          const ServerConfig(id: 'p', kind: ServerKind.plex, name: 'P',
+              baseUrl: 'http://h', token: 't'),
+          dio: dio);
+      final list = await plex.children(const MediaItem(
+          serverId: 'p', id: 'season1', kind: MediaKind.season, title: 'Season 1'));
+      expect(list.map((e) => e.title), ['Ep 1', 'Ep 2', 'Ep 3']);
+      final next = await plex.nextEpisode(list.first);
+      expect(next?.title, 'Ep 2');
+      expect(await plex.nextEpisode(list.last), isNull);
+    });
+
+    test('Jellyfin lists a season, and finds the next episode, in order', () async {
+      final dio = Dio(BaseOptions(baseUrl: 'http://jf'))
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          final data = {'Items': [
+            for (final n in [3, 2, 1])
+              {'Id': 'e$n', 'Name': 'Ep $n', 'Type': 'Episode',
+               'IndexNumber': n, 'ParentIndexNumber': 1, 'SeriesId': 'show'},
+          ]};
+          h.resolve(Response(requestOptions: o,
+              data: jsonDecode(jsonEncode(data)), statusCode: 200));
+        }));
+      final jf = JellyfinBackend(
+          const ServerConfig(id: 'j', kind: ServerKind.jellyfin, name: 'J',
+              baseUrl: 'http://jf', token: 't', userId: 'u'),
+          dio: dio);
+      final list = await jf.children(const MediaItem(
+          serverId: 'j', id: 'season1', kind: MediaKind.season,
+          title: 'Season 1', parentId: 'show'));
+      expect(list.map((e) => e.title), ['Ep 1', 'Ep 2', 'Ep 3']);
+      final next = await jf.nextEpisode(list.first.copyWith());
+      expect(next?.title, 'Ep 2');
+    });
   });
 
   test('Demo playlists in a hidden library are dropped from the lists',
