@@ -1,7 +1,12 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marquee/core/models.dart';
 import 'package:marquee/core/playlist_backup.dart';
+import 'package:marquee/core/plex.dart';
+
+import 'fake_plex.dart';
 
 BackupItem _item(String key) =>
     BackupItem(ratingKey: key, type: 'movie', title: 'Movie $key');
@@ -85,6 +90,67 @@ void main() {
           () => PlaylistBackup.decode(
               '{"format":"marquee-playlists","version":2}'),
           _format('This backup was made by a newer version of Marquee.'));
+    });
+  });
+
+  group('Plex playlist calls', () {
+    test('allPlaylists ignores hidden libraries and skips photo ones', () async {
+      final server = FakePlex()
+        ..playlist('1', 'Films', ['10'], section: '1')
+        ..playlist('2', 'Songs', ['20'], type: 'audio', section: '3')
+        ..playlist('3', 'Pics', [], type: 'photo');
+      final plex = server.backend(hidden: {'1'});
+      final heads = await plex.allPlaylists();
+      expect(heads.map((h) => h.title), ['Films', 'Songs']);
+      expect(heads.last.type, PlaylistType.audio);
+      expect(heads.first.count, 1);
+    });
+
+    test('2500 keys are written in batches of 100, in order', () async {
+      final server = FakePlex();
+      final keys = [for (var i = 1; i <= 2500; i++) '$i'];
+      server.addItems(keys);
+      final id = await server
+          .backend()
+          .createPlaylistFromKeys('Big', PlaylistType.video, keys);
+      expect(server.writes.where((w) => w.startsWith('POST')).length, 1);
+      expect(server.writes.where((w) => w.startsWith('PUT')).length, 24);
+      expect(server.lists[id]!.keys, keys);
+    });
+
+    test('a failed later batch says what was created', () async {
+      final server = FakePlex()..failPutsAfter = 0;
+      final keys = [for (var i = 1; i <= 150; i++) '$i'];
+      server.addItems(keys);
+      await expectLater(
+          server
+              .backend()
+              .createPlaylistFromKeys('Big', PlaylistType.video, keys),
+          throwsA(isA<PlaylistWriteError>()
+              .having((e) => e.id, 'id', isNotEmpty)));
+    });
+
+    test('itemsByKeys asks in batches and omits unseen keys', () async {
+      final server = FakePlex();
+      final keys = [for (var i = 1; i <= 150; i++) '$i'];
+      server
+        ..addItems(keys)
+        ..unseen.addAll(['2', '149']);
+      final got = await server.backend().itemsByKeys(keys);
+      expect(got.length, 148);
+      expect(server.gets.where((g) => g.startsWith('/library/metadata/')).length,
+          2);
+      expect(await server.backend().itemsByKeys(['2']), isEmpty);
+    });
+
+    test('reading a smart playlist keeps its rule and current items', () async {
+      final server = FakePlex()
+        ..playlist('1', 'Rules', ['10'], content: 'library:///directory/x');
+      final plex = server.backend();
+      final list = await plex.readPlaylist((await plex.allPlaylists()).single);
+      expect(list.smart, isTrue);
+      expect(list.smartContent, 'library:///directory/x');
+      expect(list.items.single.guid, 'plex://movie/10');
     });
   });
 }

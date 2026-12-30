@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import 'backend.dart';
 import 'models.dart';
+import 'playlist_backup.dart';
 
 // ---------------------------------------------------------------------------
 // plex.tv account: PIN sign-in and server discovery
@@ -226,6 +227,25 @@ class PlexAccount {
 // ---------------------------------------------------------------------------
 // Plex Media Server
 // ---------------------------------------------------------------------------
+
+/// A playlist as listed, before its items are read.
+typedef PlaylistHead = ({
+  String id,
+  String title,
+  PlaylistType type,
+  bool smart,
+  int count,
+});
+
+/// Items are sent this many at a time: the keys travel in the URL.
+const _playlistBatch = 100;
+
+/// A write failed after the playlist [id] was already created.
+class PlaylistWriteError implements Exception {
+  const PlaylistWriteError(this.id, this.cause);
+  final String id;
+  final Object cause;
+}
 
 class PlexBackend extends MediaBackend {
   PlexBackend(
@@ -1626,14 +1646,18 @@ class PlexBackend extends MediaBackend {
 
   String? _machineId;
 
-  /// Plex addresses items by `server://<machine id>/…` URIs.
-  Future<String> _itemUri(MediaItem item) async {
-    final machine = _machineId ??= config.machineId?.isNotEmpty == true
-        ? config.machineId
-        : '${(await _get('/identity'))['machineIdentifier']}';
-    return 'server://$machine/com.plexapp.plugins.library'
-        '/library/metadata/${item.id}';
-  }
+  Future<String> machineIdentifier() async =>
+      _machineId ??= config.machineId?.isNotEmpty == true
+          ? config.machineId!
+          : '${(await _get('/identity'))['machineIdentifier']}';
+
+  /// Plex addresses items by `server://<machine id>/…` URIs; several ids are
+  /// comma-separated.
+  Future<String> _keysUri(Iterable<String> ids) async =>
+      'server://${await machineIdentifier()}/com.plexapp.plugins.library'
+      '/library/metadata/${ids.join(',')}';
+
+  Future<String> _itemUri(MediaItem item) => _keysUri([item.id]);
 
   @override
   bool canAddToPlaylist(MediaItem item) =>
@@ -1689,6 +1713,122 @@ class PlexBackend extends MediaBackend {
       'smart': 0,
       'uri': await _itemUri(item),
     });
+  }
+
+  // -- whole playlists (copy, backup, restore) -------------------------------
+
+  static List<Map<String, dynamic>> _raw(Map<String, dynamic> c) =>
+      ((c['Metadata'] as List?) ?? const []).cast<Map<String, dynamic>>();
+
+  static List<BackupItem> _backupItems(Map<String, dynamic> c) =>
+      [for (final m in _raw(c)) BackupItem.fromPlex(m)];
+
+  /// Every audio and video playlist, hidden libraries included: a backup of
+  /// "all" must not silently miss some.
+  Future<List<PlaylistHead>> allPlaylists() async => [
+        for (final m in _raw(await _get('/playlists')))
+          if (m['playlistType'] == 'audio' || m['playlistType'] == 'video')
+            (
+              id: '${m['ratingKey']}',
+              title: '${m['title'] ?? ''}',
+              type: PlaylistType.values.byName('${m['playlistType']}'),
+              smart: asBool(m['smart']),
+              count: asInt(m['leafCount']) ?? 0,
+            )
+      ];
+
+  Future<BackupPlaylist> readPlaylist(PlaylistHead head) async {
+    String? content;
+    if (head.smart) {
+      final info = _raw(await _get('/playlists/${head.id}'));
+      content = info.isEmpty ? null : info.first['content'] as String?;
+    }
+    return BackupPlaylist(
+      title: head.title,
+      type: head.type,
+      smart: head.smart,
+      smartContent: content,
+      items: _backupItems(
+          await _get('/playlists/${head.id}/items', {'includeGuids': 1})),
+    );
+  }
+
+  /// The items among [keys] this profile can see; Plex leaves the others out.
+  Future<List<BackupItem>> itemsByKeys(List<String> keys) async {
+    final out = <BackupItem>[];
+    for (var i = 0; i < keys.length; i += _playlistBatch) {
+      final batch = keys.skip(i).take(_playlistBatch);
+      try {
+        out.addAll(_backupItems(await _get(
+            '/library/metadata/${batch.join(',')}', {'includeGuids': 1})));
+      } on DioException catch (e) {
+        // 404: none of this batch is here for us.
+        if (e.response?.statusCode != 404) rethrow;
+      }
+    }
+    return out;
+  }
+
+  Future<List<BackupItem>> itemsByGuid(String guid) async => _backupItems(
+      await _get('/library/all', {'guid': guid, 'includeGuids': 1}));
+
+  /// Plex matches titles by substring, so the exact ones are picked here.
+  Future<List<BackupItem>> itemsByTitle(String title, String type) async {
+    final number = const {
+      'movie': 1,
+      'show': 2,
+      'episode': 4,
+      'track': 10,
+    }[type];
+    final found = _backupItems(await _get('/library/all',
+        {'type': ?number, 'title': title, 'includeGuids': 1}));
+    final wanted = title.toLowerCase();
+    return [
+      for (final i in found)
+        if (i.type == type && i.title.toLowerCase() == wanted) i
+    ];
+  }
+
+  /// Creates a playlist of [keys] (not empty), in order. Returns its id.
+  Future<String> createPlaylistFromKeys(
+      String title, PlaylistType type, List<String> keys) async {
+    final id = await _createPlaylist(
+        title, type, false, await _keysUri(keys.take(_playlistBatch)));
+    try {
+      for (var i = _playlistBatch; i < keys.length; i += _playlistBatch) {
+        await _dio.put<dynamic>('/playlists/$id/items', queryParameters: {
+          'uri': await _keysUri(keys.skip(i).take(_playlistBatch)),
+        });
+      }
+    } catch (e) {
+      throw PlaylistWriteError(id, e);
+    }
+    return id;
+  }
+
+  Future<String> createSmartPlaylist(
+          String title, PlaylistType type, String content) =>
+      _createPlaylist(title, type, true, content);
+
+  Future<String> _createPlaylist(
+      String title, PlaylistType type, bool smart, String uri) async {
+    final r = await _dio.post<Map<String, dynamic>>('/playlists',
+        queryParameters: {
+          'type': type.name,
+          'title': title,
+          'smart': smart ? 1 : 0,
+          'uri': uri,
+        });
+    final made = _raw(
+        (r.data?['MediaContainer'] as Map<String, dynamic>?) ?? const {});
+    if (made.isEmpty) {
+      throw const BackendException('Plex did not create the playlist.');
+    }
+    return '${made.first['ratingKey']}';
+  }
+
+  Future<void> deletePlaylistById(String id) async {
+    await _dio.delete<dynamic>('/playlists/$id');
   }
 
   // -- library scans --------------------------------------------------------
