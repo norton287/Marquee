@@ -159,7 +159,8 @@ final serversProvider =
     NotifierProvider<ServersNotifier, List<ServerConfig>>(ServersNotifier.new);
 
 /// Signs in to another Home profile for a playlist copy; tests swap it.
-final profileConnectorProvider = Provider((ref) => connectProfile);
+final profileConnectorProvider =
+    Provider<ProfileConnector>((ref) => connectProfile);
 
 MediaBackend createBackend(ServerConfig s) => switch (s.kind) {
       ServerKind.plex => PlexBackend(s),

@@ -8,6 +8,7 @@ import '../core/providers.dart';
 import 'pro_widgets.dart';
 import 'nav.dart';
 import 'theme.dart';
+import 'playlist_transfer.dart';
 import 'widgets.dart';
 
 IconData libraryIcon(LibraryKind kind) => switch (kind) {
@@ -146,6 +147,16 @@ class _ServerSection extends ConsumerWidget {
           value: ref.watch(playlistsProvider(server.id)),
           shape: CardShape.square,
         ),
+        // Shown with no playlists too: a fresh profile can restore into it.
+        if (server.kind == ServerKind.plex)
+          Padding(
+            padding: EdgeInsets.fromLTRB(l.gutter, 12, l.gutter, 0),
+            child: OutlinedButton.icon(
+              onPressed: () => showPlaylistTransfer(context, server),
+              icon: const Icon(Icons.playlist_add_check_rounded),
+              label: const Text('Copy or back up playlists'),
+            ),
+          ),
       ],
     );
   }

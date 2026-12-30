@@ -1,12 +1,20 @@
 import 'dart:convert';
 
-import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:marquee/core/backend.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marquee/core/models.dart';
 import 'package:marquee/core/playlist_backup.dart';
 import 'package:marquee/core/playlist_transfer.dart';
 import 'package:marquee/core/plex.dart';
+import 'package:marquee/core/providers.dart';
+import 'package:marquee/core/storage.dart';
+import 'package:marquee/ui/libraries_screen.dart';
+import 'package:marquee/ui/playlist_transfer.dart';
+import 'package:marquee/ui/theme.dart';
 
 import 'fake_plex.dart';
 
@@ -17,6 +25,107 @@ const _notOurs = "This isn't a Marquee playlist backup.";
 
 Matcher _format(String message) =>
     throwsA(isA<FormatException>().having((e) => e.message, 'message', message));
+
+const _server = ServerConfig(
+    id: 'plex-machine',
+    kind: ServerKind.plex,
+    name: 'Plex',
+    baseUrl: 'http://plex',
+    token: 'secret-token',
+    homeToken: 'secret-home',
+    userId: 'u1',
+    userName: 'me',
+    machineId: 'machine');
+
+const _me = PlexHomeUser(uuid: 'u1', name: 'me', admin: true);
+const _them = PlexHomeUser(uuid: 'u2', name: 'Test');
+const _locked = PlexHomeUser(uuid: 'u3', name: 'Locked', protected: true);
+
+/// The dialog (or [home]) over a fake server; [other] is the other profile's
+/// view of it.
+Future<void> _open(
+  WidgetTester tester, {
+  required FakePlex mine,
+  required FakePlex other,
+  bool tv = false,
+  List<PlexHomeUser> users = const [_me, _them],
+  Widget? home,
+  List<Override> overrides = const [],
+}) async {
+  tester.view.physicalSize = tv ? const Size(1920, 1080) : const Size(400, 900);
+  tester.view.devicePixelRatio = tv ? 2 : 1;
+  addTearDown(tester.view.reset);
+  final storage = AppStorage(MemoryStore());
+  await storage.load();
+  await storage.saveServers([_server]);
+  await tester.pumpWidget(ProviderScope(
+    overrides: [
+      storageProvider.overrideWithValue(storage),
+      deviceIsTvProvider.overrideWithValue(tv),
+      backendsProvider.overrideWithValue({_server.id: mine.backend()}),
+      homeUsersProvider.overrideWith((ref, token) async => users),
+      profileConnectorProvider.overrideWithValue(
+          ({required server, required user, pin}) async {
+        if (user.protected && pin != '1234') {
+          throw const BackendException("That PIN wasn't right.");
+        }
+        return other.backend();
+      }),
+      ...overrides,
+    ],
+    retry: (_, _) => null,
+    child: AppLayout(
+      width: tv ? 960 : 400,
+      tv: tv,
+      child: MaterialApp(
+        home: home ??
+            Scaffold(
+              body: Builder(
+                  builder: (context) => TextButton(
+                      autofocus: true,
+                      onPressed: () => showPlaylistTransfer(context, _server),
+                      child: const Text('open'))),
+            ),
+      ),
+    ),
+  ));
+  await tester.pumpAndSettle();
+  if (home == null) {
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> _press(WidgetTester tester, LogicalKeyboardKey key) async {
+  await tester.sendKeyEvent(key);
+  await tester.pumpAndSettle();
+}
+
+/// Arrows down until [label]'s control has the remote.
+Future<void> _downTo(WidgetTester tester, String label) async {
+  for (var i = 0; i < 20; i++) {
+    if (Focus.of(tester.element(find.text(label))).hasFocus) return;
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+  }
+  fail('The remote never reached "$label"');
+}
+
+/// From a list to the dialog's Next button, as a remote does it: down to the
+/// buttons, then right.
+Future<void> _toNext(WidgetTester tester) async {
+  bool on(String label) =>
+      Focus.of(tester.element(find.text(label))).hasFocus;
+  for (var i = 0; i < 20 && !on('Cancel') && !on('Next'); i++) {
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+  }
+  if (on('Cancel')) await _press(tester, LogicalKeyboardKey.arrowRight);
+  expect(on('Next'), isTrue, reason: 'the remote never reached Next');
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  await tester.tap(find.text(label));
+  await tester.pumpAndSettle();
+}
 
 void main() {
   group('backup format', () {
@@ -87,6 +196,28 @@ void main() {
       }
     });
 
+    test('an item id that is not a number is refused', () {
+      for (final key in ['1/../../accounts', '1?X-Plex-Token=x', '', '1,2']) {
+        final text = jsonEncode({
+          'format': 'marquee-playlists',
+          'version': 1,
+          'machineId': 'a',
+          'created': '2026-12-30T00:00:00Z',
+          'playlists': [
+            {
+              'title': 'x',
+              'type': 'video',
+              'items': [
+                {'ratingKey': key, 'type': 'movie', 'title': 't'}
+              ]
+            }
+          ],
+        });
+        expect(() => PlaylistBackup.decode(text), _format(_notOurs),
+            reason: key);
+      }
+    });
+
     test('a newer version says so', () {
       expect(
           () => PlaylistBackup.decode(
@@ -143,6 +274,18 @@ void main() {
       expect(server.gets.where((g) => g.startsWith('/library/metadata/')).length,
           2);
       expect(await server.backend().itemsByKeys(['2']), isEmpty);
+    });
+
+    test('ids that are not numbers never reach an address', () async {
+      final server = FakePlex()..addItems(['1']);
+      final plex = server.backend();
+      final got = await plex.itemsByKeys(['1', '2/../../accounts']);
+      expect(got.map((i) => i.ratingKey), ['1']);
+      expect(server.gets, ['/library/metadata/1']);
+      await expectLater(
+          plex.createPlaylistFromKeys('x', PlaylistType.video, ['1?a=b']),
+          throwsA(isA<ArgumentError>()));
+      expect(server.writes, isEmpty);
     });
 
     test('reading a smart playlist keeps its rule and current items', () async {
@@ -468,6 +611,75 @@ void main() {
           ),
           throwsA(isA<BackendException>().having((e) => e.message, 'message',
               'That profile doesn\'t have access to this server.')));
+    });
+  });
+
+  group('copy screen', () {
+    FakePlex mine() => FakePlex()
+      ..playlist('1', 'Films', ['10'])
+      ..playlist('2', 'Songs', ['20'], type: 'audio');
+
+    testWidgets('TV: copy two playlists with the remote only', (tester) async {
+      final other = FakePlex()..addItems(['10', '20']);
+      await _open(tester, mine: mine(), other: other, tv: true);
+      await _press(tester, LogicalKeyboardKey.enter); // Copy
+      expect(find.text('All'), findsOneWidget);
+      await _press(tester, LogicalKeyboardKey.enter); // tick All
+      await _toNext(tester);
+      await _press(tester, LogicalKeyboardKey.enter);
+      await _downTo(tester, 'Test');
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(other.lists.values.map((l) => l.title), ['Films', 'Songs']);
+      await _downTo(tester, 'Done');
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('a wrong PIN stays on the PIN step, selection kept',
+        (tester) async {
+      final other = FakePlex()..addItems(['10']);
+      await _open(tester,
+          mine: mine(), other: other, users: const [_me, _locked]);
+      await _tap(tester, 'Copy to another profile');
+      await _tap(tester, 'Films');
+      await _tap(tester, 'Next');
+      await _tap(tester, 'Locked');
+      await tester.enterText(find.byType(TextField), '0000');
+      await _tap(tester, 'Continue');
+      expect(find.text("That PIN wasn't right."), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '1234');
+      await _tap(tester, 'Continue');
+      expect(other.lists.values.map((l) => l.title), ['Films']);
+    });
+
+    testWidgets('no other Home user: no copy action', (tester) async {
+      await _open(tester, mine: mine(), other: FakePlex(), users: const [_me]);
+      expect(find.text('Copy to another profile'), findsNothing);
+    });
+
+    testWidgets('a clash defaults to Skip', (tester) async {
+      final other = FakePlex()..playlist('9', 'Films', ['10']);
+      await _open(tester, mine: mine(), other: other, tv: true);
+      await _press(tester, LogicalKeyboardKey.enter);
+      await _press(tester, LogicalKeyboardKey.arrowDown); // Films
+      await _press(tester, LogicalKeyboardKey.enter);
+      await _toNext(tester);
+      await _press(tester, LogicalKeyboardKey.enter);
+      await _downTo(tester, 'Test');
+      await _press(tester, LogicalKeyboardKey.enter);
+      expect(find.textContaining('already there'), findsOneWidget);
+      await _press(tester, LogicalKeyboardKey.enter); // Skip has the remote
+      expect(other.writes, isEmpty);
+      expect(find.text('Already there'), findsOneWidget);
+    });
+
+    testWidgets('a profile with no playlists still shows the button',
+        (tester) async {
+      await _open(tester,
+          mine: FakePlex(),
+          other: FakePlex(),
+          home: const LibrariesScreen());
+      expect(find.text('Copy or back up playlists'), findsOneWidget);
     });
   });
 }

@@ -9,6 +9,9 @@ import 'models.dart';
 import 'playlist_backup.dart';
 import 'plex.dart';
 
+typedef ProfileConnector = Future<PlexBackend> Function(
+    {required ServerConfig server, required PlexHomeUser user, String? pin});
+
 enum ClashChoice { skip, replace, keepBoth }
 
 enum ResultStatus { copied, partial, skipped, failed }
