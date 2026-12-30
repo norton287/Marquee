@@ -1653,9 +1653,13 @@ class PlexBackend extends MediaBackend {
 
   /// Plex addresses items by `server://<machine id>/…` URIs; several ids are
   /// comma-separated.
-  Future<String> _keysUri(Iterable<String> ids) async =>
-      'server://${await machineIdentifier()}/com.plexapp.plugins.library'
-      '/library/metadata/${ids.join(',')}';
+  Future<String> _keysUri(Iterable<String> ids) async {
+    for (final id in ids) {
+      if (!isRatingKey(id)) throw ArgumentError.value(id, 'id', 'not a Plex id');
+    }
+    return 'server://${await machineIdentifier()}/com.plexapp.plugins.library'
+        '/library/metadata/${ids.join(',')}';
+  }
 
   Future<String> _itemUri(MediaItem item) => _keysUri([item.id]);
 
@@ -1756,8 +1760,9 @@ class PlexBackend extends MediaBackend {
   /// The items among [keys] this profile can see; Plex leaves the others out.
   Future<List<BackupItem>> itemsByKeys(List<String> keys) async {
     final out = <BackupItem>[];
-    for (var i = 0; i < keys.length; i += _playlistBatch) {
-      final batch = keys.skip(i).take(_playlistBatch);
+    final safe = keys.where(isRatingKey).toList();
+    for (var i = 0; i < safe.length; i += _playlistBatch) {
+      final batch = safe.skip(i).take(_playlistBatch);
       try {
         out.addAll(_backupItems(await _get(
             '/library/metadata/${batch.join(',')}', {'includeGuids': 1})));

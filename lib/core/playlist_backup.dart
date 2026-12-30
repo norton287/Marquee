@@ -12,6 +12,9 @@ const _notOurs = "This isn't a Marquee playlist backup.";
 
 enum PlaylistType { audio, video }
 
+/// Plex item ids are numbers. They go into request paths, so nothing else does.
+bool isRatingKey(String key) => RegExp(r'^\d+$').hasMatch(key);
+
 /// One entry, with enough to find it again on a rebuilt server.
 class BackupItem {
   const BackupItem({
@@ -56,7 +59,9 @@ class BackupItem {
       );
 
   factory BackupItem.fromJson(Map<String, dynamic> m) => BackupItem(
-        ratingKey: m['ratingKey'] as String,
+        ratingKey: isRatingKey(m['ratingKey'] as String)
+            ? m['ratingKey'] as String
+            : throw const FormatException(_notOurs),
         type: m['type'] as String,
         title: m['title'] as String,
         guid: m['guid'] as String?,
