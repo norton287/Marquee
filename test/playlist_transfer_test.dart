@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:marquee/core/backend.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marquee/core/models.dart';
 import 'package:marquee/core/playlist_backup.dart';
@@ -417,6 +418,56 @@ void main() {
       expect(results.map((r) => r.status),
           [ResultStatus.copied, ResultStatus.skipped]);
       expect(results.last.note, 'Cancelled');
+    });
+  });
+
+  group('another profile', () {
+    const server = ServerConfig(
+        id: 's',
+        kind: ServerKind.plex,
+        name: 'Plex',
+        baseUrl: 'http://home:32400',
+        token: 'mine',
+        accountToken: 'my-account',
+        homeToken: 'home',
+        machineId: 'machine');
+    const other = PlexHomeUser(uuid: 'u2', name: 'Test');
+    PlexResource resource(String machine) => PlexResource(
+        name: 'Plex',
+        machineId: machine,
+        accessToken: 'theirs',
+        connections: const ['https://elsewhere'],
+        owned: false);
+
+    test('uses the other profile\'s tokens and the current address', () async {
+      final asked = <String>[];
+      final plex = await connectProfile(
+        server: server,
+        user: other,
+        pin: '1234',
+        switchUser: (home, uuid, {pin}) async {
+          asked.add('$home $uuid $pin');
+          return 'their-account';
+        },
+        resources: (token) async => [resource('machine')],
+      );
+      expect(asked, ['home u2 1234']);
+      expect(plex.config.token, 'theirs');
+      expect(plex.config.accountToken, 'their-account');
+      expect(plex.config.baseUrl, 'http://home:32400');
+      plex.dispose();
+    });
+
+    test('a profile without this server says so', () async {
+      await expectLater(
+          connectProfile(
+            server: server,
+            user: other,
+            switchUser: (home, uuid, {pin}) async => 'their-account',
+            resources: (token) async => [resource('different')],
+          ),
+          throwsA(isA<BackendException>().having((e) => e.message, 'message',
+              'That profile doesn\'t have access to this server.')));
     });
   });
 }

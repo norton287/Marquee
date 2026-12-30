@@ -5,6 +5,7 @@ library;
 import 'package:dio/dio.dart';
 
 import 'backend.dart';
+import 'models.dart';
 import 'playlist_backup.dart';
 import 'plex.dart';
 
@@ -28,6 +29,34 @@ class PlaylistResult {
   final int total;
   final List<String> missing;
   final String? note;
+}
+
+/// A backend signed in as another Plex Home user, for as long as the caller
+/// keeps it. Nothing is saved and the app stays on its own profile.
+Future<PlexBackend> connectProfile({
+  required ServerConfig server,
+  required PlexHomeUser user,
+  String? pin,
+  Future<String> Function(String, String, {String? pin}) switchUser =
+      PlexAccount.switchHomeUser,
+  Future<List<PlexResource>> Function(String) resources = PlexAccount.servers,
+  PlexBackend Function(ServerConfig) create = PlexBackend.new,
+}) async {
+  final token = await switchUser(
+      server.homeToken ?? server.accountToken ?? server.token, user.uuid,
+      pin: pin);
+  for (final r in await resources(token)) {
+    if (r.machineId != server.machineId) continue;
+    // The address in use is known to work from here.
+    return create(server.copyWith(
+      token: r.accessToken,
+      accountToken: token,
+      userId: user.uuid,
+      userName: user.name,
+    ));
+  }
+  throw const BackendException(
+      'That profile doesn\'t have access to this server.');
 }
 
 Future<PlaylistBackup> readPlaylists(

@@ -8,6 +8,7 @@ import 'demo.dart';
 import 'jellyfin.dart';
 import 'models.dart';
 import 'pro_gate.dart';
+import 'playlist_transfer.dart';
 import 'plex.dart';
 import 'seerr.dart';
 import 'storage.dart';
@@ -156,6 +157,9 @@ class ServersNotifier extends Notifier<List<ServerConfig>> {
 
 final serversProvider =
     NotifierProvider<ServersNotifier, List<ServerConfig>>(ServersNotifier.new);
+
+/// Signs in to another Home profile for a playlist copy; tests swap it.
+final profileConnectorProvider = Provider((ref) => connectProfile);
 
 MediaBackend createBackend(ServerConfig s) => switch (s.kind) {
       ServerKind.plex => PlexBackend(s),
