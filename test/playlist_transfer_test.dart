@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -680,6 +681,97 @@ void main() {
           other: FakePlex(),
           home: const LibrariesScreen());
       expect(find.text('Copy or back up playlists'), findsOneWidget);
+    });
+  });
+
+  group('file', () {
+    final saved = <String, Uint8List>{};
+    String? picked;
+    var opens = 0;
+
+    setUp(() {
+      saved.clear();
+      picked = null;
+      opens = 0;
+      final save = saveBackupFile;
+      final open = openBackupFile;
+      saveBackupFile = (name, bytes) async {
+        saved[name] = bytes;
+        return true;
+      };
+      openBackupFile = () async {
+        opens++;
+        return picked;
+      };
+      addTearDown(() {
+        saveBackupFile = save;
+        openBackupFile = open;
+      });
+    });
+
+    testWidgets('backup saves the ticked playlists, dated, without tokens',
+        (tester) async {
+      final mine = FakePlex()
+        ..playlist('1', 'Films', ['10'])
+        ..playlist('2', 'More', ['20']);
+      await _open(tester, mine: mine, other: FakePlex());
+      await _tap(tester, 'Back up to a file');
+      await _tap(tester, 'Films');
+      await _tap(tester, 'Next');
+      expect(saved.keys.single,
+          matches(r'^marquee-playlists-\d{4}-\d{2}-\d{2}\.json$'));
+      final text = utf8.decode(saved.values.single);
+      expect(PlaylistBackup.decode(text).playlists.map((p) => p.title),
+          ['Films']);
+      expect(text, isNot(contains('secret')));
+      expect(find.text('Saved 1 playlist.'), findsOneWidget);
+    });
+
+    testWidgets('restore from a file into the current profile',
+        (tester) async {
+      final mine = FakePlex()..addItems(['10']);
+      picked = PlaylistBackup(
+          machineId: 'machine',
+          created: DateTime.utc(2026),
+          playlists: const [
+            BackupPlaylist(title: 'Films', type: PlaylistType.video, items: [
+              BackupItem(
+                  ratingKey: '10',
+                  type: 'movie',
+                  title: 'Movie 10',
+                  guid: 'plex://movie/10')
+            ])
+          ]).encode();
+      await _open(tester, mine: mine, other: FakePlex());
+      await _tap(tester, 'Restore from a file');
+      await _tap(tester, 'All');
+      await _tap(tester, 'Next');
+      await _tap(tester, 'This profile');
+      expect(mine.lists.values.map((l) => l.title), ['Films']);
+      expect(find.text('Copied, 1 items'), findsNothing);
+      expect(find.text('Copied, 1 item'), findsOneWidget);
+    });
+
+    testWidgets('a cancelled picker does nothing', (tester) async {
+      await _open(tester, mine: FakePlex(), other: FakePlex());
+      await _tap(tester, 'Restore from a file');
+      expect(opens, 1);
+      expect(find.text('Restore from a file'), findsOneWidget);
+    });
+
+    testWidgets('a wrong file says so', (tester) async {
+      picked = 'holiday photos';
+      await _open(tester, mine: FakePlex(), other: FakePlex());
+      await _tap(tester, 'Restore from a file');
+      expect(find.text("This isn't a Marquee playlist backup."),
+          findsOneWidget);
+    });
+
+    testWidgets('TV has no file actions', (tester) async {
+      await _open(tester, mine: FakePlex(), other: FakePlex(), tv: true);
+      expect(find.text('Copy to another profile'), findsOneWidget);
+      expect(find.text('Back up to a file'), findsNothing);
+      expect(find.text('Restore from a file'), findsNothing);
     });
   });
 }

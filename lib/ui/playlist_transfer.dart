@@ -2,6 +2,10 @@
 /// them: one dialog, step by step, usable with a remote.
 library;
 
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -24,7 +28,26 @@ Future<void> showPlaylistTransfer(BuildContext context, ServerConfig server) =>
       builder: (_) => _TransferDialog(server: server),
     );
 
-enum _Step { action, lists, profile, pin, clashes, working, results }
+/// The system file dialogs; tests swap them out. False: cancelled.
+@visibleForTesting
+Future<bool> Function(String name, Uint8List bytes) saveBackupFile =
+    (name, bytes) async =>
+        await FilePicker.saveFile(
+            fileName: name, bytes: bytes, mimeType: 'application/json') !=
+        null;
+
+/// The chosen file's text, or null when cancelled.
+@visibleForTesting
+Future<String?> Function() openBackupFile = () async {
+  final file = await FilePicker.pickFile(
+      type: FileType.custom, allowedExtensions: ['json']);
+  if (file == null) return null;
+  return utf8.decode(await file.xFile.readAsBytes(), allowMalformed: true);
+};
+
+enum _Mode { copy, backup, restore }
+
+enum _Step { action, lists, profile, pin, clashes, working, saved, results }
 
 /// Missing titles listed before "and N more".
 const _listed = 20;
@@ -39,6 +62,7 @@ class _TransferDialog extends ConsumerStatefulWidget {
 
 class _TransferDialogState extends ConsumerState<_TransferDialog> {
   var _step = _Step.action;
+  var _mode = _Mode.copy;
   var _busy = false;
   Object? _error;
 
@@ -50,8 +74,13 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
   /// The current step's first choice, where the remote goes.
   final _first = FocusNode(debugLabel: 'transfer step');
 
-  /// The other profile's connection: ours to close.
+  /// The connection being written to. Another profile's is ours to close; the
+  /// current one belongs to [backendsProvider].
   PlexBackend? _dest;
+  var _ownsDest = false;
+
+  /// The opened file, when restoring.
+  PlaylistBackup? _file;
   PlaylistBackup? _backup;
   List<int> _clashes = const [];
   final _choices = <int, ClashChoice>{};
@@ -65,10 +94,16 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
 
   @override
   void dispose() {
-    _dest?.dispose();
+    _release();
     _pin.dispose();
     _first.dispose();
     super.dispose();
+  }
+
+  void _release() {
+    if (_ownsDest) _dest?.dispose();
+    _dest = null;
+    _ownsDest = false;
   }
 
   void _go(_Step step) {
@@ -101,13 +136,70 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
     }
   }
 
-  Future<void> _chooseCopy() => _run(() async {
+  Future<void> _chooseSource(_Mode mode) => _run(() async {
         final heads = await _source.allPlaylists();
         if (!mounted) return;
-        _heads = heads;
-        _picked.clear();
-        _go(_Step.lists);
+        _mode = mode;
+        _pickFrom(heads);
       });
+
+  Future<void> _chooseFile() => _run(() async {
+        final text = await openBackupFile();
+        if (text == null || !mounted) return;
+        final file = PlaylistBackup.decode(text);
+        _mode = _Mode.restore;
+        _file = file;
+        _pickFrom([
+          for (var i = 0; i < file.playlists.length; i++)
+            (
+              id: '$i',
+              title: file.playlists[i].title,
+              type: file.playlists[i].type,
+              smart: file.playlists[i].smart,
+              count: file.playlists[i].items.length,
+            )
+        ]);
+      });
+
+  void _pickFrom(List<PlaylistHead> heads) {
+    _heads = heads;
+    _picked.clear();
+    _go(_Step.lists);
+  }
+
+  List<PlaylistHead> get _chosen =>
+      [for (final h in _heads) if (_picked.contains(h.id)) h];
+
+  Future<void> _next() async {
+    if (_picked.isEmpty || _busy) return;
+    if (_mode != _Mode.backup) return _go(_Step.profile);
+    await _run(() async {
+      final backup = await readPlaylists(_source, _chosen);
+      final date = backup.created.toIso8601String().substring(0, 10);
+      final done = await saveBackupFile(
+          'marquee-playlists-$date.json', utf8.encode(backup.encode()));
+      if (done && mounted) _go(_Step.saved);
+    });
+  }
+
+  Future<void> _restoreHere() => _run(() async {
+        _release();
+        _dest = _source;
+        await _load();
+      });
+
+  /// What is to be written to [_dest], then on to the clashes.
+  Future<void> _load() async {
+    final file = _file;
+    _backup = _mode == _Mode.restore
+        ? PlaylistBackup(
+            machineId: file!.machineId,
+            created: file.created,
+            playlists: [for (final h in _chosen) file.playlists[int.parse(h.id)]],
+          )
+        : await readPlaylists(_source, _chosen);
+    if (mounted) await _checkClashes();
+  }
 
   Future<void> _connect(PlexHomeUser user, {String? pin}) async {
     if (user.protected && (pin == null || pin.isEmpty)) {
@@ -117,18 +209,15 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
       return;
     }
     await _run(() async {
-      final source = _source;
       final dest = await ref.read(profileConnectorProvider)(
           server: widget.server, user: user, pin: pin);
       // Closed while signing in.
       if (!mounted) return dest.dispose();
-      _dest?.dispose();
+      _release();
       _dest = dest;
+      _ownsDest = true;
       _user = user;
-      _backup = await readPlaylists(
-          source, [for (final h in _heads) if (_picked.contains(h.id)) h]);
-      if (!mounted) return;
-      await _checkClashes();
+      await _load();
     });
   }
 
@@ -220,10 +309,13 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
   String get _title => switch (_step) {
         _Step.action => 'Playlists',
         _Step.lists => 'Which playlists?',
-        _Step.profile => 'Copy to which profile?',
+        _Step.profile => _mode == _Mode.restore
+            ? 'Restore to which profile?'
+            : 'Copy to which profile?',
         _Step.pin => 'Enter PIN',
         _Step.clashes => 'Same name',
-        _Step.working => 'Copying…',
+        _Step.working => _mode == _Mode.restore ? 'Restoring…' : 'Copying…',
+        _Step.saved => 'Backed up',
         _Step.results => 'Finished',
       };
 
@@ -276,19 +368,29 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
     switch (_step) {
       case _Step.action:
         final others = _others(users.value ?? const []);
+        final files = !ref.watch(tvProvider);
+        final canCopy = users.isLoading || others.isNotEmpty;
         return [
           // There while the profiles load, so the remote starts on it and not
           // on Close.
-          if (users.isLoading || others.isNotEmpty)
+          if (canCopy)
             _tile('Copy to another profile',
                 subtitle: users.isLoading ? 'Looking for profiles…' : null,
                 icon: Icons.switch_account_rounded,
                 first: true,
                 onTap: () {
-                  if (!users.isLoading) _chooseCopy();
+                  if (!users.isLoading) _chooseSource(_Mode.copy);
                 })
           else
             const Text('There is no other profile to copy to.'),
+          if (files) ...[
+            _tile('Back up to a file',
+                icon: Icons.save_alt_rounded,
+                first: !canCopy,
+                onTap: () => _chooseSource(_Mode.backup)),
+            _tile('Restore from a file',
+                icon: Icons.upload_file_rounded, onTap: _chooseFile),
+          ],
         ];
       case _Step.lists:
         if (_heads.isEmpty) return [const Text('There are no playlists.')];
@@ -310,14 +412,21 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
         ];
       case _Step.profile:
         final others = _others(users.value ?? const []);
+        final here = _mode == _Mode.restore;
         return [
+          if (here)
+            _tile('This profile',
+                subtitle: widget.server.userName,
+                icon: Icons.check_circle_rounded,
+                first: true,
+                onTap: _restoreHere),
           for (var i = 0; i < others.length; i++)
             _tile(others[i].name,
                 subtitle: others[i].subtitle,
                 icon: others[i].protected
                     ? Icons.lock_outline_rounded
                     : Icons.person_rounded,
-                first: i == 0,
+                first: !here && i == 0,
                 onTap: () => _connect(others[i])),
           if (_busy) const LinearProgressIndicator(),
         ];
@@ -369,6 +478,9 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
           const SizedBox(height: 12),
           Text('$_done of $total done'),
         ];
+      case _Step.saved:
+        final n = _picked.length;
+        return [Text('Saved $n ${n == 1 ? 'playlist' : 'playlists'}.')];
       case _Step.results:
         return [for (final r in _results) _result(r)];
     }
@@ -381,7 +493,8 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
             '${r.missing.length - _listed} more';
     final lines = [
       switch (r.status) {
-        ResultStatus.copied => 'Copied, ${r.added} items',
+        ResultStatus.copied =>
+          'Copied, ${r.added} ${r.added == 1 ? 'item' : 'items'}',
         ResultStatus.partial => 'Partly copied, ${r.added} of ${r.total}',
         ResultStatus.skipped => 'Skipped',
         ResultStatus.failed => 'Failed',
@@ -419,9 +532,7 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
       _Step.action => [button('Close', close)],
       _Step.lists => [
           button('Cancel', close),
-          button('Next', () {
-            if (_picked.isNotEmpty && !_busy) _go(_Step.profile);
-          }),
+          button('Next', _next),
         ],
       _Step.profile => [button('Cancel', close)],
       _Step.pin => [
@@ -433,7 +544,9 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
         ],
       _Step.clashes => [button('Cancel', close)],
       _Step.working => [button('Stop', () => _cancel = true, first: true)],
-      _Step.results => [button('Done', close, first: true)],
+      _Step.saved ||
+      _Step.results =>
+        [button('Done', close, first: true)],
     };
   }
 }
