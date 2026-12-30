@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marquee/core/models.dart';
 import 'package:marquee/core/playlist_backup.dart';
+import 'package:marquee/core/playlist_transfer.dart';
 import 'package:marquee/core/plex.dart';
 
 import 'fake_plex.dart';
@@ -151,6 +152,271 @@ void main() {
       expect(list.smart, isTrue);
       expect(list.smartContent, 'library:///directory/x');
       expect(list.items.single.guid, 'plex://movie/10');
+    });
+  });
+
+  group('restore', () {
+    BackupItem movie(String key,
+            {String? guid, String? title, int? year}) =>
+        BackupItem(
+            ratingKey: key,
+            type: 'movie',
+            title: title ?? 'Movie $key',
+            guid: guid ?? 'plex://movie/$key',
+            year: year);
+
+    PlaylistBackup backup(List<BackupPlaylist> lists,
+            {String machine = 'machine'}) =>
+        PlaylistBackup(
+            machineId: machine,
+            created: DateTime.utc(2026),
+            playlists: lists);
+
+    BackupPlaylist list(String title, List<BackupItem> items,
+            {bool smart = false, String? content}) =>
+        BackupPlaylist(
+            title: title,
+            type: PlaylistType.video,
+            items: items,
+            smart: smart,
+            smartContent: content);
+
+    Iterable<FakeList> named(FakePlex s, String title) =>
+        s.lists.values.where((l) => l.title == title);
+
+    test('same server copies in order by ratingKey', () async {
+      final server = FakePlex()..addItems(['7', '3', '5']);
+      final result = (await restorePlaylists(
+              backup([
+                list('Mix', [movie('7'), movie('3'), movie('7'), movie('5')])
+              ]),
+              server.backend()))
+          .single;
+      expect(result.status, ResultStatus.copied);
+      expect(result.added, 3);
+      expect(result.total, 3);
+      expect(result.missing, isEmpty);
+      expect(named(server, 'Mix').single.keys, ['7', '3', '5']);
+    });
+
+    test('a reused ratingKey with another guid falls back to the guid',
+        () async {
+      final server = FakePlex()
+        ..item('7', title: 'Something else')
+        ..item('90', title: 'Heat', guid: 'plex://movie/heat');
+      await restorePlaylists(
+          backup([
+            list('Mix', [movie('7', guid: 'plex://movie/heat', title: 'Heat')])
+          ]),
+          server.backend());
+      expect(named(server, 'Mix').single.keys, ['90']);
+    });
+
+    test('other server: guid, then a single title match, never the key',
+        () async {
+      final server = FakePlex(machineId: 'new')
+        ..item('1', title: 'Wrong film at this key')
+        ..item('50', title: 'Heat', guid: 'plex://movie/heat')
+        ..item('60', title: 'Alien', guid: 'local://a', year: 1979)
+        ..item('70', title: 'Twin', guid: 'local://b')
+        ..item('71', title: 'Twin', guid: 'local://c');
+      final result = (await restorePlaylists(
+              backup([
+                list('Mix', [
+                  movie('1', guid: 'plex://movie/heat', title: 'Heat'),
+                  movie('2', title: 'Alien', year: 1979),
+                  movie('3', title: 'Twin'),
+                ])
+              ], machine: 'old'),
+              server.backend()))
+          .single;
+      expect(named(server, 'Mix').single.keys, ['50', '60']);
+      expect(result.status, ResultStatus.partial);
+      expect(result.missing, ['Twin']);
+    });
+
+    test('unseen items are listed and never written, even by search',
+        () async {
+      final server = FakePlex()
+        ..addItems(['1', '2'])
+        ..unseen.add('2');
+      final result = (await restorePlaylists(
+              backup([
+                list('Mix', [movie('1'), movie('2')])
+              ]),
+              server.backend()))
+          .single;
+      expect(named(server, 'Mix').single.keys, ['1']);
+      expect(result.status, ResultStatus.partial);
+      expect(result.missing, ['Movie 2']);
+    });
+
+    test('nothing visible creates nothing; an empty list is skipped', () async {
+      final server = FakePlex()
+        ..addItems(['1'])
+        ..unseen.add('1');
+      final results = await restorePlaylists(
+          backup([
+            list('Hidden', [movie('1')]),
+            list('Empty', []),
+          ]),
+          server.backend());
+      expect(results.map((r) => r.status),
+          [ResultStatus.skipped, ResultStatus.skipped]);
+      expect(server.writes, isEmpty);
+    });
+
+    test('a clash is skipped unless told otherwise', () async {
+      final server = FakePlex()..playlist('1', 'Mix', ['9']);
+      final source = backup([
+        list('Mix', [movie('9')])
+      ]);
+      expect(await findClashes(source, server.backend()), {0});
+      final result =
+          (await restorePlaylists(source, server.backend())).single;
+      expect(result.status, ResultStatus.skipped);
+      expect(server.writes, isEmpty);
+    });
+
+    test('keep both takes the next free number', () async {
+      final server = FakePlex()
+        ..playlist('1', 'Mix', ['9'])
+        ..playlist('2', 'Mix (2)', ['9']);
+      await restorePlaylists(
+          backup([
+            list('Mix', [movie('9')])
+          ]),
+          server.backend(),
+          clashes: {0: ClashChoice.keepBoth});
+      expect(named(server, 'Mix (3)'), hasLength(1));
+    });
+
+    test('replace deletes the old one only when the new one is complete',
+        () async {
+      final server = FakePlex()
+        ..playlist('1', 'Good', ['9'])
+        ..playlist('2', 'Short', ['9'])
+        ..addItems(['8'])
+        ..unseen.add('8');
+      final results = await restorePlaylists(
+          backup([
+            list('Good', [movie('9')]),
+            list('Short', [movie('9'), movie('8')]),
+          ]),
+          server.backend(),
+          clashes: {0: ClashChoice.replace, 1: ClashChoice.replace});
+      expect(server.lists.containsKey('1'), isFalse);
+      expect(server.lists.containsKey('2'), isTrue);
+      expect(named(server, 'Short'), hasLength(2));
+      expect(results.last.note, contains('Kept the old one'));
+    });
+
+    test('replace with two of that name deletes neither', () async {
+      final server = FakePlex()
+        ..playlist('1', 'Mix', ['9'])
+        ..playlist('2', 'Mix', ['9']);
+      final result = (await restorePlaylists(
+              backup([
+                list('Mix', [movie('9')])
+              ]),
+              server.backend(),
+              clashes: {0: ClashChoice.replace}))
+          .single;
+      expect(named(server, 'Mix'), hasLength(3));
+      expect(result.note, contains('Several'));
+    });
+
+    const rule = 'library:///directory/%2Flibrary%2Fsections%2F1%2Fall%3Ftype%3D1';
+
+    test('smart: the rule on the same server', () async {
+      final server = FakePlex()
+        ..addItems(['4'])
+        ..smartResult = ['4'];
+      final result = (await restorePlaylists(
+              backup([
+                list('Rules', [movie('4')], smart: true, content: rule)
+              ]),
+              server.backend()))
+          .single;
+      expect(result.status, ResultStatus.copied);
+      expect(named(server, 'Rules').single.content, rule);
+    });
+
+    test('smart: items instead when the rule library is hidden or elsewhere',
+        () async {
+      for (final machine in ['machine', 'other']) {
+        final server = FakePlex()
+          ..addItems(['4'])
+          ..sections.remove('1');
+        final result = (await restorePlaylists(
+                backup([
+                  list('Rules', [movie('4')], smart: true, content: rule)
+                ], machine: machine),
+                server.backend()))
+            .single;
+        expect(named(server, 'Rules').single.content, isNull, reason: machine);
+        expect(result.note, contains('normal playlist'), reason: machine);
+      }
+    });
+
+    test('smart: an empty result never replaces the old one', () async {
+      final server = FakePlex()..playlist('1', 'Rules', ['9']);
+      await restorePlaylists(
+          backup([
+            list('Rules', [movie('9')], smart: true, content: rule)
+          ]),
+          server.backend(),
+          clashes: {0: ClashChoice.replace});
+      expect(server.lists.containsKey('1'), isTrue);
+    });
+
+    test('two source lists with one title both copy', () async {
+      final server = FakePlex()..addItems(['1', '2']);
+      final results = await restorePlaylists(
+          backup([
+            list('Mix', [movie('1')]),
+            list('Mix', [movie('2')]),
+          ]),
+          server.backend());
+      expect(results.map((r) => r.status),
+          [ResultStatus.copied, ResultStatus.copied]);
+      expect(named(server, 'Mix'), hasLength(2));
+    });
+
+    test('a write failing halfway keeps the old one and runs the next',
+        () async {
+      final keys = [for (var i = 1; i <= 150; i++) '$i'];
+      final server = FakePlex()
+        ..playlist('900', 'Big', ['1'])
+        ..addItems(keys)
+        ..failPutsAfter = 0;
+      final results = await restorePlaylists(
+          backup([
+            list('Big', [for (final k in keys) movie(k)]),
+            list('Small', [movie('1')]),
+          ]),
+          server.backend(),
+          clashes: {0: ClashChoice.replace});
+      expect(results.first.status, ResultStatus.partial);
+      expect(results.first.added, 100);
+      expect(server.lists.containsKey('900'), isTrue);
+      expect(results.last.status, ResultStatus.copied);
+    });
+
+    test('cancel stops between playlists', () async {
+      final server = FakePlex()..addItems(['1']);
+      var done = 0;
+      final results = await restorePlaylists(
+          backup([
+            list('A', [movie('1')]),
+            list('B', [movie('1')]),
+          ]),
+          server.backend(),
+          cancelled: () => done > 0,
+          onProgress: (d, t) => done = d);
+      expect(results.map((r) => r.status),
+          [ResultStatus.copied, ResultStatus.skipped]);
+      expect(results.last.note, 'Cancelled');
     });
   });
 }
