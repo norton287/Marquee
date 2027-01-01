@@ -767,6 +767,16 @@ void main() {
           findsOneWidget);
     });
 
+    testWidgets('a computer using the TV layout keeps the file actions',
+        (tester) async {
+      await _open(tester,
+          mine: FakePlex(),
+          other: FakePlex(),
+          overrides: [tvProvider.overrideWithValue(true)]);
+      expect(find.text('Back up to a file'), findsOneWidget);
+      expect(find.text('Restore from a file'), findsOneWidget);
+    });
+
     testWidgets('TV has no file actions', (tester) async {
       await _open(tester, mine: FakePlex(), other: FakePlex(), tv: true);
       expect(find.text('Copy to another profile'), findsOneWidget);

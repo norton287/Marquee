@@ -368,7 +368,9 @@ class _TransferDialogState extends ConsumerState<_TransferDialog> {
     switch (_step) {
       case _Step.action:
         final others = _others(users.value ?? const []);
-        final files = !ref.watch(tvProvider);
+        // Only a real TV lacks a file browser; the TV layout can be chosen on
+        // a computer.
+        final files = !ref.watch(deviceIsTvProvider);
         final canCopy = users.isLoading || others.isNotEmpty;
         return [
           // There while the profiles load, so the remote starts on it and not
