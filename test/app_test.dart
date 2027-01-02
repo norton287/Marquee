@@ -5228,6 +5228,39 @@ void main() {
     });
   });
 
+  test("the player's start-up cache fill doesn't flicker the track to buffering; a later stall does",
+      () async {
+    final demo = DemoBackend(demoServer);
+    final player = FakeTrackPlayer();
+    var clock = DateTime(2027);
+    final engine = MusicEngine(
+        player: player, backendFor: (_) => demo, now: () => clock);
+    final music = (await demo.libraries()).firstWhere((l) => l.kind == LibraryKind.music);
+    final tracks = await demo.randomTracks(music, limit: 3);
+    final seen = <String>[];
+    engine.states.listen((s) => seen.add(s.loading ? 'buffering' : 'ready'));
+    await engine.playQueue(tracks, 0);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    seen.clear();
+    // libmpv fills its cache right after the open: nothing to show.
+    clock = clock.add(const Duration(milliseconds: 60));
+    player.buffer(true);
+    player.buffer(false);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(seen, isEmpty);
+    expect(player.calls.where((c) => c.startsWith('open')).length, 1);
+    // A stall in the middle of the track still shows, and clears.
+    clock = clock.add(const Duration(seconds: 30));
+    player.buffer(true);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(engine.state.loading, isTrue);
+    player.buffer(false);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(engine.state.loading, isFalse);
+    expect(seen, ['buffering', 'ready']);
+    await engine.dispose();
+  });
+
   test('a tap that finds nothing to play logs why', () async {
     final log = CarLog();
     final demo = AlbumFailsDemo();
@@ -6098,6 +6131,8 @@ void main() {
         backendFor: (_) => demo,
         reconnect: (id) async => reconnects.add(id),
         reportEvery: const Duration(milliseconds: 30),
+        // These tests stall the stream right after it starts.
+        startGrace: Duration.zero,
       );
       final lib = (await demo.libraries())
           .firstWhere((l) => l.kind == LibraryKind.music);

@@ -93,11 +93,19 @@ class MusicEngine {
     this.reportEvery = const Duration(seconds: 10),
     this.describeError = _describe,
     this.beforePlay,
-  }) {
+    this.startGrace = const Duration(milliseconds: 300),
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now {
     _subs.addAll([
       player.playing.listen(_onPlaying),
       // A stream stalling mid-track shows as loading too.
       player.buffering.listen((b) {
+        // libmpv fills its cache right after opening a stream and says so;
+        // just after the engine has declared the track ready that flipped the
+        // car to "buffering" and back ~60 ms later. Only a stall counts.
+        if (b && _readyAt != null && _now().difference(_readyAt!) < startGrace) {
+          return;
+        }
         // "Stopped buffering" always counts, so a spinner never sticks.
         if ((_current != null || !b) && b != _state.loading) {
           _emit(_state.copyWith(loading: b, error: _state.error));
@@ -114,6 +122,12 @@ class MusicEngine {
   final MediaBackend? Function(String serverId) backendFor;
   final Future<void> Function(String serverId)? reconnect;
   final Duration reportEvery;
+
+  /// After a track is declared ready, the player's own "buffering" (its cache
+  /// filling) is ignored for this long; see the listener above.
+  final Duration startGrace;
+  final DateTime Function() _now;
+  DateTime? _readyAt;
   final String Function(Object error) describeError;
 
   /// Asked before anything starts playing (audio focus in the app); false
@@ -219,6 +233,7 @@ class MusicEngine {
       {bool retry = false, Duration from = Duration.zero}) async {
     if (index < 0 || index >= _state.queue.length) return;
     _endCurrent();
+    _readyAt = null;
     final gen = ++_generation;
     if (!retry) {
       _retried = false;
@@ -255,6 +270,7 @@ class MusicEngine {
       if (play) await player.play();
       if (gen != _generation) return;
       _report(PlayState.started);
+      _readyAt = _now();
       _emit(_state.copyWith(
           loading: false, playing: play, position: _position));
       if (!play) {
