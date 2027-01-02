@@ -895,6 +895,38 @@ void main() {
     expect(label(), 'tile');
   });
 
+  testWidgets(
+      'TV: opening Libraries from the rail and pressing Right enters at the first library, not the backup button',
+      (tester) async {
+    const plexCfg = ServerConfig(
+        id: 'p', kind: ServerKind.plex, name: 'P', baseUrl: 'http://h', token: 't');
+    await _pump(tester, const Size(1920, 1080), tv: true, demo: false, servers: [
+      plexCfg
+    ], overrides: [
+      backendsProvider.overrideWithValue(
+          <String, MediaBackend>{'p': DemoBackend(plexCfg)}),
+    ]);
+    tester.view.devicePixelRatio = 2;
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 6; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    expect(ctx?.findAncestorWidgetOfExactType<OutlinedButton>(), isNull,
+        reason: 'not the backup button');
+    expect(ctx?.findAncestorWidgetOfExactType<Pressable>(), isNotNull);
+    expect(find.descendant(of: find.byWidget(ctx!.findAncestorWidgetOfExactType<Pressable>()!),
+        matching: find.text('Movies')), findsOneWidget,
+        reason: 'the first library tile');
+  });
+
   testWidgets('search finds demo titles across kinds', (tester) async {
     await _pump(tester, const Size(390, 844));
     await tester.tap(find.text('Search').last);

@@ -73,8 +73,34 @@ class _AppShellState extends State<AppShell> {
     super.dispose();
   }
 
-  void _go(int i) =>
-      shell.goBranch(i, initialLocation: i == shell.currentIndex);
+  void _go(int i) {
+    final fromRail = FocusManager.instance.primaryFocus;
+    shell.goBranch(i, initialLocation: i == shell.currentIndex);
+    if (fromRail == null || !_inNav(fromRail)) return;
+    // Only Libraries: the other tabs' first visit happens to enter on a
+    // sensible control via the scope search (Settings' Libraries row, Search's
+    // field) and their top-left control is not a better one (Settings': a
+    // server's Remove button).
+    if (_destinations[i].label != 'Libraries') return;
+    // A tab's first page is a new route, and its scope takes focus when it
+    // opens (first visit only), leaving nothing focused. The next arrow key
+    // then searched from the whole page and picked the nearest control: the
+    // backup button at the bottom of Libraries (TV, 2027-01-01). Keep the
+    // remote on the rail item, so Right enters at the page's first control.
+    void keep(int frames) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final f = FocusManager.instance.primaryFocus;
+        if (f != null && f is FocusScopeNode && f == _topPage) {
+          _navItems[shell.currentIndex].requestFocus();
+        } else if (frames > 1) {
+          keep(frames - 1);
+        }
+      });
+    }
+
+    keep(3);
+  }
 
   /// Whether [node] is [area] or sits under it now. Walks the real parent
   /// chain: `FocusNode.ancestors` is cached, and a node detached when its
