@@ -76,6 +76,7 @@ class MarqueeAudioHandler extends as_.BaseAudioHandler {
   MarqueeAudioHandler(this.engine, this.library,
       {this.notifyChanged,
       this.localArt,
+      this.resendAfter = const Duration(seconds: 1),
       this.carArt,
       this.artDeadline = const Duration(seconds: 2),
       this.keepFreshFor = const Duration(minutes: 1),
@@ -106,6 +107,12 @@ class MarqueeAudioHandler extends as_.BaseAudioHandler {
   /// media session is readable by other apps, so only local files go out;
   /// browse rows and the queue get no art.
   final Future<Uri?> Function(Uri remote)? localArt;
+
+  /// audio_service hands each song update to a new thread, so two sent
+  /// together can arrive in either order: on a drive a song's no-art update
+  /// landed after its art one and stuck. The latest is sent once more after
+  /// this long, which settles it.
+  final Duration resendAfter;
 
   /// A `content://` link to the app's own copy of a remote image, served by
   /// its read-only provider (the car can't use server links, and they carry
@@ -629,7 +636,7 @@ class MarqueeAudioHandler extends as_.BaseAudioHandler {
   Future<void> _showTapped(String mediaId) async {
     final tapped = await _item(mediaId);
     _holding = true;
-    if (tapped != null) mediaItem.add(tapped);
+    if (tapped != null) _show(tapped);
     playbackState.add(playbackState.value.copyWith(
         processingState: as_.AudioProcessingState.loading, errorMessage: null));
     _logState();
@@ -803,6 +810,19 @@ class MarqueeAudioHandler extends as_.BaseAudioHandler {
     }, onError: (Object _) {});
   }
 
+  Timer? _resend;
+
+  /// Shows [item] as the song, and sends the latest once more a moment after
+  /// the last change (see [resendAfter]).
+  void _show(as_.MediaItem? item) {
+    mediaItem.add(item);
+    _resend?.cancel();
+    _resend = Timer(resendAfter, () {
+      final latest = mediaItem.value;
+      if (latest != null) mediaItem.add(latest);
+    });
+  }
+
   String? _lastSummary;
 
   void _logState() {
@@ -840,7 +860,7 @@ class MarqueeAudioHandler extends as_.BaseAudioHandler {
     if (shown?.id != was?.id ||
         shown?.duration != was?.duration ||
         shown?.artUri != was?.artUri) {
-      mediaItem.add(shown);
+      _show(shown);
     }
     final next = as_.PlaybackState(
       updateTime: _now(),
@@ -927,6 +947,7 @@ class MarqueeAudioHandler extends as_.BaseAudioHandler {
 
   Future<void> dispose() async {
     _preparedExpiry?.cancel();
+    _resend?.cancel();
     if (_remembering != null) _rememberNow();
     await _sub.cancel();
   }

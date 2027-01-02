@@ -43,8 +43,8 @@ class MediaKitTrackPlayer implements TrackPlayer {
   }
 
   @override
-  Future<void> open(String url, Map<String, String> headers) =>
-      _player.open(Media(url, httpHeaders: headers), play: false);
+  Future<void> open(String url, Map<String, String> headers, {Duration? start}) =>
+      _player.open(Media(url, httpHeaders: headers, start: start), play: false);
   @override
   Future<void> play() => _player.play();
   @override
@@ -112,8 +112,17 @@ class MusicController extends Notifier<MusicState> {
 
   Future<void> playQueue(List<MediaItem> tracks, int startIndex) =>
       _engine.playQueue(tracks, startIndex);
-  void toggle() => _engine.toggle();
-  void pause() => _engine.pause();
+  // Logged so a drive's log tells a pause on the phone's screen from one the
+  // car or the system asked for.
+  void toggle() {
+    ref.read(carLogProvider).add(_engine.state.playing ? 'app pause' : 'app play');
+    _engine.toggle();
+  }
+
+  void pause() {
+    ref.read(carLogProvider).add('app pause');
+    _engine.pause();
+  }
   void next() => _engine.next();
   void previous() => _engine.previous();
   void jump(int index) => _engine.jump(index);

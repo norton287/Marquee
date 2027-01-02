@@ -12,6 +12,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app.dart';
+import 'core/audio_focus.dart';
 import 'core/audio_handler.dart';
 import 'core/voice_search.dart';
 import 'core/backend.dart';
@@ -168,22 +169,10 @@ Future<void> _pruneCarArt(String dir) async {
 Future<void> _startMusicSession(
     ProviderContainer container, AudioSession? focus) async {
   final engine = container.read(musicEngineProvider);
-  // The car's Bluetooth dropped (car off) or headphones came out: pause
-  // rather than play from the phone's speaker.
-  focus?.becomingNoisyEventStream.listen((_) => engine.pause());
-  // Calls and other music apps pause us; Android ducks for navigation on
-  // its own. Resume after a pause-type interruption if we were playing.
-  var resume = false;
-  focus?.interruptionEventStream.listen((e) {
-    if (e.type == AudioInterruptionType.duck) return;
-    if (e.begin) {
-      resume = engine.state.playing && e.type == AudioInterruptionType.pause;
-      engine.pause();
-    } else if (resume) {
-      resume = false;
-      engine.play();
-    }
-  });
+  watchAudioFocus(engine,
+      noisy: focus?.becomingNoisyEventStream,
+      interruptions: focus?.interruptionEventStream,
+      log: container.read(carLogProvider));
 
   // The car's lists from the last run: there for the car's first request.
   final storage = container.read(storageProvider);

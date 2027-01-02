@@ -60,7 +60,9 @@ class MusicState {
 /// Plays one stream at a time. Implemented over media_kit in the app and by
 /// a fake in tests.
 abstract class TrackPlayer {
-  Future<void> open(String url, Map<String, String> headers);
+  /// [start] is where to begin: a [seek] right after opening is lost while
+  /// the file is still loading.
+  Future<void> open(String url, Map<String, String> headers, {Duration? start});
   Future<void> play();
   Future<void> pause();
   Future<void> stop();
@@ -160,6 +162,13 @@ class MusicEngine {
   (int, Future<PlaybackSource?>)? _prefetch;
   bool _retried = false;
 
+  /// The queue played to its end: the player still holds the last song, but
+  /// nothing is tracking it, so playing again has to start it properly.
+  bool _ended = false;
+
+  /// A seek made since the queue ended: where playing again starts.
+  Duration? _seekAfterEnd;
+
   /// The generation whose failure is being handled: libmpv reports one dead
   /// stream twice ("tcp: …", then "Failed to open …").
   int? _failedGeneration;
@@ -206,23 +215,26 @@ class MusicEngine {
     return backend.playback(track, const PlaybackRequest());
   }
 
-  Future<void> _start(int index, {bool retry = false}) async {
+  Future<void> _start(int index,
+      {bool retry = false, Duration from = Duration.zero}) async {
     if (index < 0 || index >= _state.queue.length) return;
     _endCurrent();
     final gen = ++_generation;
     if (!retry) {
       _retried = false;
-      _resumeAt = Duration.zero;
+      _resumeAt = from;
     }
+    _ended = false;
+    _seekAfterEnd = null;
     _reportedPause = false;
-    _position = Duration.zero;
+    _position = _resumeAt;
     final track = _state.queue[index];
     _emit(_state.copyWith(
         index: index,
         playing: true,
         loading: true,
         failed: false,
-        position: Duration.zero,
+        position: _resumeAt,
         duration: track.duration ?? Duration.zero));
     try {
       final pre = _prefetch;
@@ -232,19 +244,19 @@ class MusicEngine {
               : null) ??
           await _resolve(track);
       if (gen != _generation) return;
-      await player.open(source.url, source.headers);
+      await player.open(source.url, source.headers,
+          start: _resumeAt > Duration.zero ? _resumeAt : null);
       if (gen != _generation) return;
       _current = (track, source);
-      if (retry && _resumeAt > Duration.zero) {
-        await player.seek(_resumeAt);
-        _position = _resumeAt;
-      }
+      // The open itself reports zero first.
+      if (_resumeAt > Duration.zero) _position = _resumeAt;
       final play = await _mayPlay();
       if (gen != _generation) return;
       if (play) await player.play();
       if (gen != _generation) return;
       _report(PlayState.started);
-      _emit(_state.copyWith(loading: false, playing: play));
+      _emit(_state.copyWith(
+          loading: false, playing: play, position: _position));
       if (!play) {
         _reportedPause = true;
         _report(PlayState.paused);
@@ -284,7 +296,8 @@ class MusicEngine {
     if (!_retried && _isConnection(e)) {
       _retried = true;
       _prefetch = null;
-      _resumeAt = _position;
+      // Never opened: keep the place it was asked to start at.
+      if (_current != null) _resumeAt = _position;
       try {
         await reconnect?.call(track.serverId);
       } catch (_) {}
@@ -335,6 +348,8 @@ class MusicEngine {
       unawaited(_start(_state.index + 1));
     } else {
       _endCurrent();
+      _ended = true;
+      _seekAfterEnd = null;
       _emit(_state.copyWith(playing: false, loading: false));
     }
   }
@@ -353,6 +368,16 @@ class MusicEngine {
   void toggle() => _state.playing ? pause() : play();
   void pause() => unawaited(player.pause());
   void play() => unawaited(() async {
+        if (_ended) {
+          if (_held || _away) return;
+          // From where a seek since the end put it, else from the top.
+          final to = _seekAfterEnd;
+          return _start(_state.index,
+              from: to != null && to < _state.duration ? to : Duration.zero);
+        }
+        // Still opening: it plays once loaded, and until then the player
+        // holds the last song, which this would sound.
+        if (_current == null && _state.loading) return;
         if (await _mayPlay()) await player.play();
       }());
   void next() {
@@ -371,6 +396,7 @@ class MusicEngine {
 
   void seek(Duration to) {
     _position = to;
+    if (_ended) _seekAfterEnd = to;
     _emit(_state.copyWith(position: to, error: _state.error));
     unawaited(player.seek(to));
   }
@@ -399,6 +425,7 @@ class MusicEngine {
   Future<void> stop() async {
     _generation++;
     _endCurrent();
+    _ended = false;
     _prefetch = null;
     await player.stop();
     _emit(const MusicState());

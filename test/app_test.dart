@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart' as as_;
+import 'package:audio_session/audio_session.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:marquee/app.dart';
+import 'package:marquee/core/audio_focus.dart';
 import 'package:marquee/core/audio_handler.dart';
 import 'package:marquee/core/backend.dart';
 import 'package:marquee/core/car_library.dart';
@@ -107,8 +109,11 @@ class FakeTrackPlayer implements TrackPlayer {
   Stream<String> get error => _error.stream;
 
   @override
-  Future<void> open(String url, Map<String, String> headers) async =>
-      calls.add('open $url');
+  Future<void> open(String url, Map<String, String> headers,
+      {Duration? start}) async {
+    calls.add('open $url${start == null ? '' : ' @${start.inSeconds}'}');
+    _position.add(Duration.zero); // as media_kit does on every open
+  }
   @override
   Future<void> play() async {
     calls.add('play');
@@ -6115,7 +6120,7 @@ void main() {
       player.at(const Duration(seconds: 30));
       player.fail('connection lost');
       await settle();
-      expect(player.calls, contains('seek 30'));
+      expect(player.calls, contains('open u:${tracks[0].id} @30'));
     });
 
     test('quick skips leave one report timer, for the playing track',
@@ -10668,6 +10673,169 @@ void main() {
           ?.resolve({WidgetState.focused});
       expect(side?.color, Colors.white);
       expect(side?.width, greaterThanOrEqualTo(2));
+    });
+  });
+
+  // From the user's drive log, 2026-12-31.
+  group('after a drive', () {
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 5));
+
+    Future<(MusicEngine, FakeTrackPlayer, RecordingDemo, List<MediaItem>)> atTheEnd() async {
+      final demo = RecordingDemo();
+      final player = FakeTrackPlayer();
+      final engine = MusicEngine(player: player, backendFor: (_) => demo);
+      final music = (await demo.libraries()).firstWhere((l) => l.kind == LibraryKind.music);
+      final car = CarLibrary(() => {'demo': demo}, (_) async => [music]);
+      final tracks = (await car.resolve('shuffle:all'))!.$1.take(2).toList();
+      await engine.playQueue(tracks, 1);
+      player.finish();
+      await settle();
+      player.calls.clear();
+      demo.reports.clear();
+      return (engine, player, demo, tracks);
+    }
+
+    // The player restarts a finished song on play, but the engine had dropped
+    // it: the car showed "paused", with no Pause button, over playing music.
+    test('play after the queue ends starts the last song again, and shows it', () async {
+      final (engine, player, demo, tracks) = await atTheEnd();
+      expect(engine.state.playing, isFalse);
+      engine.play();
+      await settle();
+      expect(player.calls, containsAllInOrder(['open u:${tracks[1].id}', 'play']));
+      expect(engine.state.playing, isTrue);
+      expect(demo.reports, isNotEmpty);
+      engine.pause();
+      expect(engine.state.playing, isFalse);
+      await engine.dispose();
+    });
+
+    test('a seek after the queue ends is where play starts', () async {
+      final (engine, player, _, tracks) = await atTheEnd();
+      engine.seek(const Duration(seconds: 30));
+      player.calls.clear();
+      engine.play();
+      await settle();
+      // With the open: a seek right after it is lost while the file loads.
+      expect(player.calls, containsAllInOrder(['open u:${tracks[1].id} @30', 'play']));
+      expect(engine.state.position, const Duration(seconds: 30));
+      await engine.dispose();
+    });
+
+    test('a late position report after the end is not taken for a seek', () async {
+      final (engine, player, _, tracks) = await atTheEnd();
+      player.at(engine.state.duration - const Duration(milliseconds: 200));
+      engine.play();
+      await settle();
+      expect(player.calls, contains('open u:${tracks[1].id}'));
+      expect(player.calls.where((c) => c.startsWith('seek')), isEmpty);
+      await engine.dispose();
+    });
+
+    test('the retry of a failed restart keeps the sought place', () async {
+      final (engine, player, demo, tracks) = await atTheEnd();
+      engine.seek(const Duration(seconds: 30));
+      demo.failNext = 1;
+      engine.play();
+      await settle();
+      expect(player.calls, contains('open u:${tracks[1].id} @30'));
+      await engine.dispose();
+    });
+
+    // A car or headset may send play again while the restart is loading: the
+    // player still holds the finished song and would sound it.
+    test('a second play while the restart loads is not sent to the player', () async {
+      final (engine, player, demo, _) = await atTheEnd();
+      demo.gate = Completer<void>();
+      engine.play();
+      engine.play();
+      await settle();
+      expect(player.calls, isNot(contains('play')));
+      demo.gate!.complete();
+      await settle();
+      expect(player.calls.where((c) => c == 'play'), hasLength(1));
+      await engine.dispose();
+    });
+
+    test('play after the queue ends does nothing while a video holds music', () async {
+      final (engine, player, _, _) = await atTheEnd();
+      engine.holdForVideo(true);
+      player.calls.clear();
+      engine.play();
+      await settle();
+      expect(player.calls, isEmpty);
+      await engine.dispose();
+    });
+
+    // audio_service sends each song update on its own new thread, so a
+    // no-art one could land after the art one and stick ("Shallow").
+    test('the song is sent to the car once more after its art', () async {
+      final demo = RecordingDemo();
+      final engine = MusicEngine(player: FakeTrackPlayer(), backendFor: (_) => demo);
+      final music = (await demo.libraries()).firstWhere((l) => l.kind == LibraryKind.music);
+      final handler = MarqueeAudioHandler(
+          engine, CarLibrary(() => {'demo': demo}, (_) async => [music]),
+          carArt: (remote, {required mode}) async => Uri.parse('content://art/a.jpg'),
+          resendAfter: const Duration(milliseconds: 500));
+      final sent = <as_.MediaItem>[];
+      final sub = handler.mediaItem.listen((m) {
+        if (m != null) sent.add(m);
+      });
+      await handler.playFromMediaId('shuffle:all');
+      await settle();
+      final before = sent.length;
+      expect(sent.last.artUri, isNotNull);
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(sent, hasLength(before + 1)); // once, not over and over
+      expect(sent.last.artUri, Uri.parse('content://art/a.jpg'));
+      expect(sent.last.id, sent[before - 1].id);
+      await sub.cancel();
+      await handler.dispose();
+      await engine.dispose();
+    });
+
+    // Three pauses on the drive had no cause in the log.
+    test('a pause from the system or the app screen says so in the car log', () async {
+      final log = CarLog();
+      final player = FakeTrackPlayer();
+      final demo = RecordingDemo();
+      final engine = MusicEngine(player: player, backendFor: (_) => demo);
+      final noisy = StreamController<void>(sync: true);
+      final interruptions = StreamController<AudioInterruptionEvent>(sync: true);
+      watchAudioFocus(engine,
+          noisy: noisy.stream, interruptions: interruptions.stream, log: log);
+      final music = (await demo.libraries()).firstWhere((l) => l.kind == LibraryKind.music);
+      final car = CarLibrary(() => {'demo': demo}, (_) async => [music]);
+      await engine.playQueue((await car.resolve('shuffle:all'))!.$1, 0);
+      interruptions.add(AudioInterruptionEvent(true, AudioInterruptionType.pause));
+      expect(engine.state.playing, isFalse);
+      interruptions.add(AudioInterruptionEvent(false, AudioInterruptionType.pause));
+      await settle();
+      expect(engine.state.playing, isTrue);
+      noisy.add(null);
+      expect(engine.state.playing, isFalse);
+      interruptions.add(AudioInterruptionEvent(true, AudioInterruptionType.duck));
+      expect(log.entries.map((e) => e.message), [
+        'audio focus lost (pause) while playing',
+        'audio focus back (pause): resuming',
+        'audio output lost (unplugged or disconnected) while playing',
+        'audio focus lost (duck) while paused',
+      ]);
+
+      final container = ProviderContainer(overrides: [
+        musicEngineProvider.overrideWithValue(engine),
+        carLogProvider.overrideWithValue(log),
+        tvProvider.overrideWithValue(false),
+      ]);
+      log.clear();
+      container.read(musicProvider.notifier).toggle(); // play
+      await settle();
+      container.read(musicProvider.notifier).toggle(); // pause
+      expect(log.entries.map((e) => e.message), ['app play', 'app pause']);
+      container.dispose();
+      await noisy.close();
+      await interruptions.close();
+      await engine.dispose();
     });
   });
 }
