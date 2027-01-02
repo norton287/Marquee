@@ -252,6 +252,18 @@ class SlowListDemo extends DemoBackend {
   }
 }
 
+/// A server whose library list can be held back, like a slow real one.
+class SlowLibrariesDemo extends DemoBackend {
+  SlowLibrariesDemo(super.config);
+
+  Completer<void>? gate;
+  @override
+  Future<List<Library>> libraries() async {
+    await gate?.future;
+    return super.libraries();
+  }
+}
+
 /// A server with a smart music playlist that can't be added to by hand.
 class SmartListDemo extends DemoBackend {
   SmartListDemo() : super(demoServer);
@@ -845,6 +857,42 @@ void main() {
     expect(label(), selected);
     await key(LogicalKeyboardKey.arrowUp);
     expect(label(), 'Play');
+  });
+
+  testWidgets(
+      'TV: Libraries page while its libraries load offers no backup button to land on; the first library gets the remote',
+      (tester) async {
+    const plexCfg = ServerConfig(
+        id: 'p', kind: ServerKind.plex, name: 'P', baseUrl: 'http://h', token: 't');
+    final slow = SlowLibrariesDemo(plexCfg)..gate = Completer<void>();
+    await _pump(tester, const Size(1920, 1080), tv: true, demo: false, servers: [
+      plexCfg
+    ], overrides: [
+      backendsProvider.overrideWithValue(<String, MediaBackend>{'p': slow}),
+    ]);
+    tester.view.devicePixelRatio = 2;
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Libraries').first);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(CircularProgressIndicator), findsWidgets);
+
+    // Right from the rail, mid-load: nothing on the page yet to focus.
+    String? label() {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      if (ctx == null) return null;
+      if (ctx.findAncestorWidgetOfExactType<OutlinedButton>() != null) return 'button';
+      if (ctx.findAncestorWidgetOfExactType<Pressable>() != null) return 'tile';
+      return 'other';
+    }
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(label(), isNot('button'));
+    slow.gate!.complete();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(label(), 'tile');
   });
 
   testWidgets('search finds demo titles across kinds', (tester) async {

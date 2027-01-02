@@ -148,7 +148,10 @@ class _ServerSection extends ConsumerWidget {
           shape: CardShape.square,
         ),
         // Shown with no playlists too: a fresh profile can restore into it.
-        if (server.kind == ServerKind.plex)
+        // Not while the libraries load: a remote entering the page then had
+        // only this button to land on, and kept it when the tiles arrived
+        // (TV, 2027-01-01).
+        if (server.kind == ServerKind.plex && libs.hasValue)
           Padding(
             padding: EdgeInsets.fromLTRB(l.gutter, 12, l.gutter, 0),
             child: OutlinedButton.icon(
