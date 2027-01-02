@@ -787,7 +787,10 @@ class MarqueeAudioHandler extends as_.BaseAudioHandler {
 
   /// The playing song's art per track id, once fetched.
   final _art = <String, Uri>{};
-  String? _artFor;
+
+  /// Track ids whose art has been asked for, so each is fetched only once
+  /// (the now-playing song and the next one prefetched ahead of it).
+  final _artPending = <String>{};
 
   /// Prefers the car's own `content://` link (Android Auto's now-playing
   /// screen can't open a private `file://` one and showed no art); the lock
@@ -795,8 +798,12 @@ class MarqueeAudioHandler extends as_.BaseAudioHandler {
   void _fetchArt(MediaItem t) {
     final remote = CarLibrary.artOf(t);
     final car = carArt;
-    if (remote == null || (localArt == null && car == null) || _artFor == t.id) return;
-    _artFor = t.id;
+    if (remote == null ||
+        (localArt == null && car == null) ||
+        _art.containsKey(t.id) ||
+        !_artPending.add(t.id)) {
+      return;
+    }
     final Future<Uri?> link = car != null
         ? car(remote, mode: CarArtMode.wait)
             .then<Uri?>((u) => u)
@@ -847,7 +854,13 @@ class MarqueeAudioHandler extends as_.BaseAudioHandler {
       ]);
     }
     final current = s.current;
-    if (current != null) _fetchArt(current);
+    if (current != null) {
+      _fetchArt(current);
+      // The next song's art ahead of time, so a gapless change shows it at
+      // once instead of the car blanking the art and filling it in a moment
+      // later (a flicker on every track change in a drive log).
+      if (s.index + 1 < s.queue.length) _fetchArt(s.queue[s.index + 1]);
+    }
     final shown = current == null
         ? null
         : _fromTrack(current,

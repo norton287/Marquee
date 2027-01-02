@@ -10909,6 +10909,38 @@ void main() {
       await engine.dispose();
     });
 
+    // A gapless change blanked the car's artwork and filled it in a moment
+    // later, because the next song's art wasn't fetched until it became the
+    // playing one. It is now fetched ahead of time, so the next song is sent
+    // with its art from the first update, never without it.
+    test('the next song shows its art at once on a gapless change', () async {
+      final demo = RecordingDemo();
+      final player = FakeTrackPlayer();
+      final engine = MusicEngine(player: player, backendFor: (_) => demo);
+      final music = (await demo.libraries()).firstWhere((l) => l.kind == LibraryKind.music);
+      final car = CarLibrary(() => {'demo': demo}, (_) async => [music]);
+      final handler = MarqueeAudioHandler(engine, car,
+          carArt: (remote, {required mode}) async => Uri.parse('content://art/a.jpg'),
+          resendAfter: const Duration(milliseconds: 500));
+      final tracks = (await car.resolve('shuffle:all'))!.$1.take(2).toList();
+      await engine.playQueue(tracks, 0);
+      await settle(); // the first song's art, and the next song's ahead of it
+
+      final sent = <as_.MediaItem?>[];
+      final sub = handler.mediaItem.listen(sent.add);
+      player.finish(); // gapless: the next song becomes the playing one
+      await settle();
+
+      final second = sent.where((m) => m?.id.endsWith(':${tracks[1].id}') ?? false);
+      expect(second, isNotEmpty);
+      // Never sent without art: that blank is the flicker.
+      expect(second.every((m) => m!.artUri != null), isTrue,
+          reason: 'the next song was published without art at least once');
+      await sub.cancel();
+      await handler.dispose();
+      await engine.dispose();
+    });
+
     // Three pauses on the drive had no cause in the log.
     test('a pause from the system or the app screen says so in the car log', () async {
       final log = CarLog();
