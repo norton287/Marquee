@@ -1,0 +1,39 @@
+# Runs the analyzer and tests on every pull request to main (and by hand),
+# so a change is checked before it lands. The release workflow repeats these
+# on push to main; this one gives the same signal on the PR, without the
+# Windows and Android builds.
+#
+# Actions are pinned to commit SHAs (the version is in the comment), and the
+# Flutter version matches release.yml.
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A new push to a PR cancels the run still going for its older commit.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      # Infos are a known baseline (one Flutter deprecation per UI file).
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
