@@ -25,7 +25,13 @@ void watchAudioFocus(MusicEngine engine,
     if (e.begin) {
       log?.add('audio focus lost (${e.type.name}) while ${doing()}');
       if (duck) return;
-      resume = engine.state.playing && e.type == AudioInterruptionType.pause;
+      // Already paused: nothing to pause, and a stray loss-begin here must
+      // not clear a pending resume. The system sends a permanent loss
+      // ("unknown") a moment after the transient one ("pause") on every
+      // pause; letting it recompute resume to false meant music never came
+      // back after a call or a navigation prompt.
+      if (!engine.state.playing) return;
+      resume = e.type == AudioInterruptionType.pause;
       engine.pause();
     } else if (!duck) {
       log?.add('audio focus back (${e.type.name})${resume ? ': resuming' : ''}');

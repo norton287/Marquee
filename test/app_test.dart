@@ -10952,6 +10952,41 @@ void main() {
       await interruptions.close();
       await engine.dispose();
     });
+
+    // On the drive every pause was a transient loss ("pause") immediately
+    // followed by a permanent one ("unknown") while already paused; the
+    // second must not cancel the resume the first set up.
+    test('resumes after a transient loss even when a permanent loss follows', () async {
+      final log = CarLog();
+      final player = FakeTrackPlayer();
+      final demo = RecordingDemo();
+      final engine = MusicEngine(player: player, backendFor: (_) => demo);
+      final interruptions = StreamController<AudioInterruptionEvent>(sync: true);
+      watchAudioFocus(engine, interruptions: interruptions.stream, log: log);
+      final music = (await demo.libraries()).firstWhere((l) => l.kind == LibraryKind.music);
+      final car = CarLibrary(() => {'demo': demo}, (_) async => [music]);
+      await engine.playQueue((await car.resolve('shuffle:all'))!.$1, 0);
+      expect(engine.state.playing, isTrue);
+
+      // A navigation prompt or a call: transient loss, then the permanent
+      // loss the system sends right after (seen on every pause in the log).
+      interruptions.add(AudioInterruptionEvent(true, AudioInterruptionType.pause));
+      interruptions.add(AudioInterruptionEvent(true, AudioInterruptionType.unknown));
+      expect(engine.state.playing, isFalse);
+
+      // The prompt ends: music must come back.
+      interruptions.add(AudioInterruptionEvent(false, AudioInterruptionType.pause));
+      await settle();
+      expect(engine.state.playing, isTrue);
+
+      expect(log.entries.map((e) => e.message), [
+        'audio focus lost (pause) while playing',
+        'audio focus lost (unknown) while paused',
+        'audio focus back (pause): resuming',
+      ]);
+      await interruptions.close();
+      await engine.dispose();
+    });
   });
 }
 
